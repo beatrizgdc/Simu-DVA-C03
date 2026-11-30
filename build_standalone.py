@@ -1,20 +1,58 @@
 #!/usr/bin/env python3
-"""Merges index.html and all available exam_XX.js files into a single self-contained HTML file."""
-import glob, re
+"""Build a self-contained simulator from the modular source files."""
 
-with open("index.html", "r", encoding="utf-8") as f:
-    html = f.read()
+from pathlib import Path
+import re
+
+
+ROOT = Path(__file__).resolve().parent
+INDEX_PATH = ROOT / "index.html"
+STANDALONE_PATH = ROOT / "dva-c03-simulator-standalone.html"
+
+
+def read_text(relative_path: str) -> str:
+    return (ROOT / relative_path).read_text(encoding="utf-8")
+
+
+html = read_text("index.html")
+
+styles = read_text("assets/css/styles.css").strip()
+html = html.replace(
+    '<link rel="stylesheet" href="assets/css/styles.css" />',
+    f"<style>\n{styles}\n</style>",
+)
+
+registry = read_text("assets/js/exam-registry.js").strip()
+html = html.replace(
+    '<script src="assets/js/exam-registry.js"></script>',
+    f"<script>\n{registry}\n</script>",
+)
 
 exam_scripts = []
-for path in sorted(glob.glob("exam_*.js")):
-    with open(path, "r", encoding="utf-8") as ef:
-        exam_scripts.append(f"<!-- Embedded {path} -->\n<script>\n{ef.read()}\n</script>")
+for exam_path in sorted((ROOT / "data/exams").glob("exam_*.js")):
+    exam_scripts.append(
+        f'<!-- Embedded {exam_path.name} -->\n<script>\n'
+        f"{exam_path.read_text(encoding='utf-8').strip()}\n</script>"
+    )
 
-html_no_ext = re.sub(r'<script src="exam_\d+\.js"></script>\s*', '', html)
-bundle_block = "\n".join(exam_scripts) + "\n"
-standalone_html = html_no_ext.replace("<!-- Modular Exam Bank Scripts", bundle_block + "<!-- Modular Exam Bank Scripts")
+html = re.sub(
+    r'<script src="data/exams/exam_\d+\.js"></script>\s*',
+    "",
+    html,
+)
+html = html.replace(
+    "<!-- Modular Exam Bank Scripts -->",
+    "\n".join(exam_scripts),
+)
 
-with open("dva-c03-simulator-standalone.html", "w", encoding="utf-8") as out:
-    out.write(standalone_html)
+app = read_text("assets/js/app.js").strip()
+html = html.replace(
+    '<script src="assets/js/app.js"></script>',
+    f"<script>\n{app}\n</script>",
+)
 
-print(f"Built dva-c03-simulator-standalone.html ({len(standalone_html):,} bytes) with {len(exam_scripts)} embedded exam(s).")
+STANDALONE_PATH.write_text(html, encoding="utf-8")
+print(
+    f"Built {STANDALONE_PATH.name} "
+    f"({len(html):,} bytes) with {len(exam_scripts)} embedded exam(s)."
+)

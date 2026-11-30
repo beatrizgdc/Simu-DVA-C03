@@ -109,17 +109,6 @@ window.registerDvaExam({
         "D": "Incorrect. An SNS email subscription. does not satisfy the key requirement in this scenario. FIFO queues preserve ordering within message groups and provide deduplication using a deduplication ID or content-based deduplication."
       }
     },
-          "correctAnswers": [
-        "A"
-      ],
-      "generalExplanation": "FIFO queues preserve ordering within message groups and provide deduplication using a deduplication ID or content-based deduplication.",
-      "explanations": {
-        "A": "Correct. FIFO queues preserve ordering within message groups and provide deduplication using a deduplication ID or content-based deduplication.",
-        "B": "Incorrect. A standard queue with a larger visibility timeout. does not satisfy the key requirement in this scenario. FIFO queues preserve ordering within message groups and provide deduplication using a deduplication ID or content-based deduplication.",
-        "C": "Incorrect. A dead-letter queue with a redrive policy. does not satisfy the key requirement in this scenario. FIFO queues preserve ordering within message groups and provide deduplication using a deduplication ID or content-based deduplication.",
-        "D": "Incorrect. An SNS email subscription. does not satisfy the key requirement in this scenario. FIFO queues preserve ordering within message groups and provide deduplication using a deduplication ID or content-based deduplication."
-      }
-    },
     {
       "id": "DVA03-E02-Q05",
       "examId": "exam-02",
@@ -210,3 +199,22 @@ window.registerDvaExam({
       "type": "single",
       "scored": true,
       "question": "A service running on Amazon ECS must discover other services by DNS name as tasks scale in and out. Which solution is appropriate?",
+      "options": {
+        "A": "Use AWS Cloud Map service discovery integrated with ECS.",
+        "B": "Publish task IP addresses to an Amazon S3 object once per week.",
+        "C": "Use an EC2 security group name as the application endpoint.",
+        "D": "Store DNS records in application memory and never refresh them."
+      },
+      "correctAnswers": [
+        "A"
+      ],
+      "generalExplanation": "AWS Cloud Map provides service discovery for ECS workloads and keeps DNS information aligned with task lifecycle events.",
+      "explanations": {
+        "A": "Correct. AWS Cloud Map integrates with ECS service discovery and supports DNS-based discovery as tasks scale.",
+        "B": "Incorrect. Publishing IP addresses weekly creates stale endpoints and does not provide lifecycle-aware discovery.",
+        "C": "Incorrect. A security group name is not a DNS service-discovery endpoint.",
+        "D": "Incorrect. In-memory DNS records will become stale and do not track task scaling."
+      }
+    }
+  ]
+});

@@ -9,6 +9,20 @@ A browser-based practice simulator for the **AWS Certified Developer – Associa
 - [View the DVA-C03 exam guide](developer-associate-03.pdf)
 - [Open the standalone simulator](dva-c03-simulator-standalone.html)
 
+## Project structure
+
+- `assets/css/` contains the application stylesheet.
+- `assets/js/exam-registry.js` contains the exam registry.
+- `assets/js/app.js` contains the simulator application logic.
+- `data/exams/` contains the modular question-bank scripts.
+- `build_standalone.py` generates the standalone HTML file.
+
+To rebuild the standalone HTML after changing source files:
+
+```bash
+python3 build_standalone.py
+```
+
 ## Run it on your computer
 
 1. Clone the repository:
