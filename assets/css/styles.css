@@ -411,8 +411,8 @@
     font-size: 16px;
     font-weight: 700;
   }
-  .timer-box.warn-15 { background: #9a5b00; }
-  .timer-box.warn-5 { background: var(--danger); animation: pulse 1.2s infinite; }
+  .timer-box.warn-first { background: #9a5b00; }
+  .timer-box.warn-final { background: var(--danger); animation: pulse 1.2s infinite; }
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.82; } }
 
   .progress-wrap {

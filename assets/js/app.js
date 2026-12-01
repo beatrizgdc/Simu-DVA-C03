@@ -1,33 +1,7 @@
 (function() {
   "use strict";
 
-  const STORAGE_KEYS = {
-    ACTIVE_SESSION: "dva_c03_active_session_v1",
-    HISTORY: "dva_c03_exam_history_v1",
-    CUSTOM_PACKS: "dva_c03_custom_packs_v1"
-  };
-
-  const EXAM_DURATION_SEC = 160 * 60; // 160 minutes = 9600 seconds
-
-  const EXAM_CATALOG = [
-    { id: "exam-01", num: 1, title: "Simulado 01", focus: "Balanced full-blueprint baseline across Lambda, DynamoDB, API Gateway, IAM/KMS, Bedrock security, CI/CD, and X-Ray." },
-    { id: "exam-02", num: 2, title: "Simulado 02", focus: "ECS/EKS/Fargate deployments, SQS/SNS/EventBridge patterns, Bedrock Guardrails, and CloudWatch Logs Insights." },
-    { id: "exam-03", num: 3, title: "Simulado 03", focus: "DynamoDB GSIs/LSIs/transactions, ElastiCache & DAX, Kinesis Data Streams, and exponential backoff." },
-    { id: "exam-04", num: 4, title: "Simulado 04", focus: "Cognito federation, STS AssumeRole, KMS envelope encryption, Bedrock AgentCore HITL & session isolation." },
-    { id: "exam-05", num: 5, title: "Simulado 05", focus: "CodePipeline, CodeDeploy canary/blue-green hooks, SAM/CDK testing, ECR lifecycle, and AppConfig." },
-    { id: "exam-06", num: 6, title: "Simulado 06", focus: "AWS X-Ray annotations/subsegments, Lambda Power Tuning & Provisioned Concurrency, RDS Proxy." },
-    { id: "exam-07", num: 7, title: "Simulado 07", focus: "API Gateway VTL/validation, Kinesis enhanced fan-out, Kiro spec-driven dev, and S3/CloudFront presigned URLs." },
-    { id: "exam-08", num: 8, title: "Simulado 08", focus: "Cross-account permissions, VPC Lambda networking, partial batch failures, and CloudFormation rollbacks." },
-    { id: "exam-09", num: 9, title: "Simulado 09", focus: "Secrets Manager rotation, PrivateLink for Bedrock, PII/PHI redaction, and ACM/Private CA." },
-    { id: "exam-10", num: 10, title: "Simulado 10", focus: "Comprehensive high-rigor synthesis of all 4 DVA-C03 domains and 2026 AI developer workflows." }
-  ];
-
-  const DOMAINS = [
-    { name: "Domain 1: Development with AWS Services", weight: "30%", scoredTarget: 15 },
-    { name: "Domain 2: Security", weight: "26%", scoredTarget: 13 },
-    { name: "Domain 3: Testing and Deployment", weight: "22%", scoredTarget: 11 },
-    { name: "Domain 4: Troubleshooting and Optimization", weight: "22%", scoredTarget: 11 }
-  ];
+  const DISPLAY_LETTERS = ["A", "B", "C", "D", "E", "F"];
 
   function escapeHtml(str) {
     if (str == null) return "";
@@ -58,6 +32,10 @@
     return a.every(x => setB.has(x));
   }
 
+  function isMultipleChoice(question) {
+    return question.type === "multi" || question.type === "multiple";
+  }
+
   function formatDuration(totalSec) {
     const sec = Math.max(0, Math.floor(totalSec));
     const h = Math.floor(sec / 3600);
@@ -67,6 +45,8 @@
   }
 
   const App = {
+    appConfig: null,
+    certification: null,
     state: {
       view: "dashboard", // dashboard | exam | results
       session: null,
@@ -76,9 +56,25 @@
     },
 
     init() {
+      const appConfig = window.APP_CONFIG;
+      const certification = appConfig && window.CERTIFICATION_CONFIGS &&
+        window.CERTIFICATION_CONFIGS[appConfig.defaultCertificationId];
+      const configError = this.validateConfiguration(appConfig, certification);
+      if (configError) {
+        console.error("Simulator configuration is invalid:", configError);
+        document.getElementById("appRoot").textContent = "The simulator configuration could not be loaded.";
+        return;
+      }
+
+      this.appConfig = appConfig;
+      this.certification = certification;
+      document.documentElement.lang = appConfig.language;
+      this.updateShell();
       this.restoreCustomPacks();
-      const savedSession = this.loadJSON(STORAGE_KEYS.ACTIVE_SESSION, null);
-      if (savedSession && window.DVA_C03_EXAMS[savedSession.examId]) {
+      const savedSession = this.loadJSON(this.storageKey("activeSession"), null);
+      if (savedSession && this.getExamBank()[savedSession.examId]) {
+        savedSession.certificationId = savedSession.certificationId || certification.id;
+        savedSession.modality = savedSession.modality || "fullExam";
         this.state.session = savedSession;
         if (savedSession.mode === "simulation") {
           const remaining = this.getRemainingSeconds(savedSession);
@@ -95,11 +91,80 @@
       this.render();
     },
 
+    validateConfiguration(appConfig, certification) {
+      if (!appConfig || !appConfig.defaultCertificationId || !appConfig.language) {
+        return "Global application settings are missing required values.";
+      }
+      if (!certification || !certification.id || !certification.code ||
+          !certification.name || !certification.storagePrefix ||
+          !certification.storageKeys || !Array.isArray(certification.domains) ||
+          !certification.modes) {
+        return "The default certification settings are incomplete.";
+      }
+      if (!["activeSession", "history", "customPacks"].every(key => certification.storageKeys[key])) {
+        return "Certification storage key suffixes are incomplete.";
+      }
+      if (!Array.isArray(appConfig.timerWarningsMinutes) ||
+          appConfig.timerWarningsMinutes.length !== 2 ||
+          !appConfig.timerWarningsMinutes.every(minutes => Number.isFinite(minutes) && minutes > 0) ||
+          appConfig.timerWarningsMinutes[0] <= appConfig.timerWarningsMinutes[1]) {
+        return "Global timer warning thresholds are invalid.";
+      }
+      if (!["fullExam", "domainPractice", "warmup"].every(mode => {
+        const settings = certification.modes[mode];
+        return settings && Number.isInteger(settings.questionCount) && settings.questionCount > 0 &&
+          Number.isFinite(settings.durationMinutes) && settings.durationMinutes > 0 &&
+          settings.scoring &&
+          settings.scoring.scoredQuestionCount + settings.scoring.unscoredQuestionCount === settings.questionCount &&
+          (settings.passing === null ||
+            (Number.isFinite(settings.passing.thresholdPercent) &&
+             ["greater-than", "greater-than-or-equal"].includes(settings.passing.comparison)));
+      })) {
+        return "One or more modality settings are invalid.";
+      }
+      const fullExam = certification.modes.fullExam;
+      if (!Array.isArray(fullExam.exams) || fullExam.exams.length !== fullExam.simulationCount) {
+        return "The full exam catalog does not match its configured simulation count.";
+      }
+      if (certification.domains.reduce((sum, domain) => sum + domain.weightPercent, 0) !== 100) {
+        return "Certification domain weights must total 100 percent.";
+      }
+      if (certification.domains.reduce((sum, domain) => sum + domain.scoredQuestionCount, 0) !==
+          fullExam.scoring.scoredQuestionCount) {
+        return "Domain scored-question totals must match the full exam scoring configuration.";
+      }
+      return "";
+    },
+
+    updateShell() {
+      const { certification, modes } = this;
+      const fullExam = modes.fullExam;
+      const duration = formatDuration(fullExam.durationMinutes * 60);
+      document.title = `${certification.name} (${certification.code}) | Certification Exam Simulator`;
+      document.querySelector(".brand-badge").textContent = certification.code;
+      document.querySelector(".brand-title").textContent = `${certification.name} Simulator`;
+      document.querySelector(".brand-sub").textContent =
+        `${fullExam.questionCount} Questions / ${duration}`;
+    },
+
+    get modes() {
+      return this.certification.modes;
+    },
+
+    getExamBank() {
+      return window.CERTIFICATION_EXAMS[this.certification.id] || {};
+    },
+
+    storageKey(name) {
+      return this.certification.storagePrefix + this.certification.storageKeys[name];
+    },
+
     loadJSON(key, fallback) {
       try {
         const raw = localStorage.getItem(key);
         return raw ? JSON.parse(raw) : fallback;
       } catch (e) {
+        console.error("Unable to read localStorage key:", key, e);
         return fallback;
       }
     },
@@ -113,10 +178,10 @@
     },
 
     restoreCustomPacks() {
-      const packs = this.loadJSON(STORAGE_KEYS.CUSTOM_PACKS, {});
+      const packs = this.loadJSON(this.storageKey("customPacks"), {});
       Object.values(packs).forEach(p => {
-        if (p && p.examId && !window.DVA_C03_EXAMS[p.examId]) {
-          window.DVA_C03_EXAMS[p.examId] = p;
+        if (p && p.examId && !this.getExamBank()[p.examId]) {
+          window.registerCertificationExam(this.certification.id, p);
         }
       });
     },
@@ -133,20 +198,22 @@
             if (file.name.endsWith(".json")) {
               const obj = JSON.parse(text);
               if (obj && obj.examId && Array.isArray(obj.questions)) {
-                window.registerDvaExam(obj);
-                const packs = this.loadJSON(STORAGE_KEYS.CUSTOM_PACKS, {});
+                window.registerCertificationExam(this.certification.id, obj);
+                const packs = this.loadJSON(this.storageKey("customPacks"), {});
                 packs[obj.examId] = obj;
-                this.saveJSON(STORAGE_KEYS.CUSTOM_PACKS, packs);
+                this.saveJSON(this.storageKey("customPacks"), packs);
                 loadedCount++;
+              } else {
+                throw new Error("The file does not contain a valid exam pack.");
               }
             } else {
               const fn = new Function(text);
               fn();
-              const packs = this.loadJSON(STORAGE_KEYS.CUSTOM_PACKS, {});
-              Object.keys(window.DVA_C03_EXAMS).forEach(id => {
-                packs[id] = window.DVA_C03_EXAMS[id];
+              const packs = this.loadJSON(this.storageKey("customPacks"), {});
+              Object.keys(this.getExamBank()).forEach(id => {
+                packs[id] = this.getExamBank()[id];
               });
-              this.saveJSON(STORAGE_KEYS.CUSTOM_PACKS, packs);
+              this.saveJSON(this.storageKey("customPacks"), packs);
               loadedCount++;
             }
             this.showToast("Loaded exam pack: " + file.name);
@@ -191,13 +258,48 @@
     },
 
     getHistory() {
-      return this.loadJSON(STORAGE_KEYS.HISTORY, []);
+      const history = this.loadJSON(this.storageKey("history"), []);
+      if (!Array.isArray(history)) {
+        console.error("Stored exam history is not an array.");
+        return [];
+      }
+      return history.filter(entry =>
+        !entry.certificationId || entry.certificationId === this.certification.id
+      );
+    },
+
+    getExamAvailability(examMeta) {
+      const exam = this.getExamBank()[examMeta.id];
+      const questions = exam && Array.isArray(exam.questions) ? exam.questions : [];
+      const settings = this.modes.fullExam;
+      const scoredCount = questions.filter(question => question.scored === true).length;
+      const unscoredCount = questions.filter(question => question.scored === false).length;
+      const complete =
+        questions.length === settings.questionCount &&
+        scoredCount === settings.scoring.scoredQuestionCount &&
+        unscoredCount === settings.scoring.unscoredQuestionCount;
+      return {
+        exam,
+        questions,
+        questionCount: questions.length,
+        scoredCount,
+        unscoredCount,
+        complete
+      };
     },
 
     startExam(examId, mode) {
-      const exam = window.DVA_C03_EXAMS[examId];
+      const exam = this.getExamBank()[examId];
       if (!exam || !Array.isArray(exam.questions) || exam.questions.length === 0) {
         this.showToast("This exam pack has not been loaded yet.", true);
+        return;
+      }
+      const availability = this.getExamAvailability({ id: examId });
+      if (mode === "simulation" && !availability.complete) {
+        this.showToast(
+          `This exam pack is incomplete: ${availability.questionCount} of ${this.modes.fullExam.questionCount} questions available.`,
+          true
+        );
         return;
       }
 
@@ -215,21 +317,25 @@
 
         const session = {
           attemptId: "att-" + Date.now(),
+          certificationId: this.certification.id,
           examId: examId,
+          modality: "fullExam",
           mode: mode, // "study" | "simulation"
           startedAt: Date.now(),
-          durationSec: EXAM_DURATION_SEC,
+          durationSec: this.modes.fullExam.durationMinutes * 60,
+          expectedQuestionCount: this.modes.fullExam.questionCount,
+          expectedScoredCount: this.modes.fullExam.scoring.scoredQuestionCount,
+          expectedUnscoredCount: this.modes.fullExam.scoring.unscoredQuestionCount,
           currentIndex: 0,
           questionOrder: shuffledQuestions,
           answers: {},      // qid -> array of original option keys e.g. ["B"]
           submitted: {},    // qid -> boolean (used in study mode)
           marked: {},       // qid -> boolean
-          warned15: false,
-          warned5: false
+          timerWarningsShown: {}
         };
 
         this.state.session = session;
-        this.saveJSON(STORAGE_KEYS.ACTIVE_SESSION, session);
+        this.saveJSON(this.storageKey("activeSession"), session);
         this.state.view = "exam";
         if (mode === "simulation") {
           this.startTimerLoop();
@@ -250,8 +356,10 @@
     },
 
     resumeActiveSession() {
-      const s = this.loadJSON(STORAGE_KEYS.ACTIVE_SESSION, null);
+      const s = this.loadJSON(this.storageKey("activeSession"), null);
       if (!s) return;
+      s.certificationId = s.certificationId || this.certification.id;
+      s.modality = s.modality || "fullExam";
       this.state.session = s;
       this.state.view = "exam";
       if (s.mode === "simulation") {
@@ -265,9 +373,18 @@
     },
 
     getRemainingSeconds(session) {
-      if (!session) return EXAM_DURATION_SEC;
+      if (!session) return 0;
       const elapsedSec = Math.floor((Date.now() - session.startedAt) / 1000);
-      return Math.max(0, session.durationSec - elapsedSec);
+      const durationSec = session.durationSec ||
+        this.modes[session.modality || "fullExam"].durationMinutes * 60;
+      return Math.max(0, durationSec - elapsedSec);
+    },
+
+    wasTimerWarningShown(session, minutes, index) {
+      if (session.timerWarningsShown && session.timerWarningsShown[minutes]) return true;
+      const legacyWarningFlags = [session.warned15, session.warned5];
+      if (index < legacyWarningFlags.length && legacyWarningFlags[index]) return true;
+      return false;
     },
 
     startTimerLoop() {
@@ -280,21 +397,27 @@
         const timerEl = document.getElementById("examTimerDisplay");
         const timerBox = document.getElementById("examTimerBox");
         if (timerEl) timerEl.textContent = formatDuration(rem);
+        const warnings = this.appConfig.timerWarningsMinutes;
+        const firstWarningSeconds = warnings[0] * 60;
+        const finalWarningSeconds = warnings[1] * 60;
         if (timerBox) {
-          timerBox.classList.toggle("warn-15", rem <= 900 && rem > 300);
-          timerBox.classList.toggle("warn-5", rem <= 300);
+          timerBox.classList.toggle("warn-first", rem <= firstWarningSeconds && rem > finalWarningSeconds);
+          timerBox.classList.toggle("warn-final", rem <= finalWarningSeconds);
         }
 
-        if (rem <= 900 && rem > 300 && !s.warned15) {
-          s.warned15 = true;
-          this.saveJSON(STORAGE_KEYS.ACTIVE_SESSION, s);
-          this.showToast("15 Minutes Remaining: Review flagged questions and ensure all items are answered.", true);
-        }
-        if (rem <= 300 && rem > 0 && !s.warned5) {
-          s.warned5 = true;
-          this.saveJSON(STORAGE_KEYS.ACTIVE_SESSION, s);
-          this.showToast("5 Minutes Remaining: The exam will automatically submit when the clock reaches 00:00:00.", true);
-        }
+        warnings.forEach((minutes, index) => {
+          const warningSeconds = minutes * 60;
+          if (rem <= warningSeconds && rem > (index === warnings.length - 1 ? 0 : warnings[index + 1] * 60) &&
+              !this.wasTimerWarningShown(s, minutes, index)) {
+            s.timerWarningsShown = s.timerWarningsShown || {};
+            s.timerWarningsShown[minutes] = true;
+            this.saveJSON(this.storageKey("activeSession"), s);
+            this.showToast(
+              `${minutes} Minutes Remaining: Review flagged questions and ensure all items are answered.`,
+              true
+            );
+          }
+        });
         if (rem <= 0) {
           this.stopTimerLoop();
           this.showToast("Time expired! Automatically submitting your exam...", true);
@@ -311,7 +434,7 @@
     },
 
     getQuestionMap(examId) {
-      const exam = window.DVA_C03_EXAMS[examId];
+      const exam = this.getExamBank()[examId];
       const map = {};
       if (exam && exam.questions) {
         exam.questions.forEach(q => { map[q.id] = q; });
@@ -333,7 +456,7 @@
         else current.push(origOptKey);
         s.answers[qid] = current;
       }
-      this.saveJSON(STORAGE_KEYS.ACTIVE_SESSION, s);
+      this.saveJSON(this.storageKey("activeSession"), s);
       this.render();
     },
 
@@ -347,7 +470,7 @@
       }
       if (s.submitted[qid]) return; // Prevent duplicate submission
       s.submitted[qid] = true;
-      this.saveJSON(STORAGE_KEYS.ACTIVE_SESSION, s);
+      this.saveJSON(this.storageKey("activeSession"), s);
       this.render();
     },
 
@@ -355,7 +478,7 @@
       const s = this.state.session;
       if (!s) return;
       s.marked[qid] = !s.marked[qid];
-      this.saveJSON(STORAGE_KEYS.ACTIVE_SESSION, s);
+      this.saveJSON(this.storageKey("activeSession"), s);
       this.render();
     },
 
@@ -364,7 +487,7 @@
       if (!s) return;
       if (index >= 0 && index < s.questionOrder.length) {
         s.currentIndex = index;
-        this.saveJSON(STORAGE_KEYS.ACTIVE_SESSION, s);
+        this.saveJSON(this.storageKey("activeSession"), s);
         this.render();
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
@@ -387,9 +510,11 @@
       if (!s) return;
       this.stopTimerLoop();
 
-      const exam = window.DVA_C03_EXAMS[s.examId];
+      const exam = this.getExamBank()[s.examId];
+      const modeSettings = this.modes[s.modality || "fullExam"];
       const qMap = this.getQuestionMap(s.examId);
-      const timeSpentSec = Math.min(s.durationSec, Math.max(1, Math.floor((Date.now() - s.startedAt) / 1000)));
+      const durationLimitSec = s.durationSec || modeSettings.durationMinutes * 60;
+      const timeSpentSec = Math.min(durationLimitSec, Math.max(1, Math.floor((Date.now() - s.startedAt) / 1000)));
 
       let totalCorrect = 0;
       let totalIncorrect = 0;
@@ -398,10 +523,10 @@
       let scoredCorrect = 0;
 
       const domainStats = {};
-      DOMAINS.forEach(d => {
+      this.certification.domains.forEach(d => {
         domainStats[d.name] = {
           name: d.name,
-          weight: d.weight,
+          weight: `${d.weightPercent}%`,
           totalAll: 0,
           correctAll: 0,
           totalScored: 0,
@@ -419,17 +544,24 @@
         else if (isCorrect) totalCorrect++;
         else totalIncorrect++;
 
-        if (q.scored) {
+        if (q.scored === true) {
           scoredTotal++;
           if (isCorrect) scoredCorrect++;
         }
 
         if (!domainStats[q.domain]) {
-          domainStats[q.domain] = { name: q.domain, weight: "", totalAll: 0, correctAll: 0, totalScored: 0, correctScored: 0 };
+          domainStats[q.domain] = {
+            name: q.domain,
+            weight: "",
+            totalAll: 0,
+            correctAll: 0,
+            totalScored: 0,
+            correctScored: 0
+          };
         }
         domainStats[q.domain].totalAll++;
         if (isCorrect) domainStats[q.domain].correctAll++;
-        if (q.scored) {
+        if (q.scored === true) {
           domainStats[q.domain].totalScored++;
           if (isCorrect) domainStats[q.domain].correctScored++;
         }
@@ -447,15 +579,40 @@
 
       const scoredPct = scoredTotal > 0 ? Math.round((scoredCorrect / scoredTotal) * 1000) / 10 : 0;
       const overallPct = items.length > 0 ? Math.round((totalCorrect / items.length) * 1000) / 10 : 0;
+      const expectedQuestionCount = s.expectedQuestionCount || modeSettings.questionCount;
+      const expectedScoredCount = s.expectedScoredCount || modeSettings.scoring.scoredQuestionCount;
+      const expectedUnscoredCount = s.expectedUnscoredCount || modeSettings.scoring.unscoredQuestionCount;
+      const isComplete = items.length === expectedQuestionCount &&
+        scoredTotal === expectedScoredCount &&
+        items.length - scoredTotal === expectedUnscoredCount;
+      const passingPercent = modeSettings.passing &&
+        modeSettings.passing.appliesTo === "scored-questions" ? scoredPct : overallPct;
+      const passStatus = !modeSettings.passing || !isComplete
+        ? null
+        : modeSettings.passing.comparison === "greater-than"
+          ? passingPercent > modeSettings.passing.thresholdPercent
+          : passingPercent >= modeSettings.passing.thresholdPercent;
 
       const resultRecord = {
         attemptId: s.attemptId,
+        certificationId: this.certification.id,
         examId: s.examId,
         examTitle: exam ? exam.title : s.examId,
+        modality: s.modality || "fullExam",
         mode: s.mode,
         completedAt: new Date().toISOString(),
         autoExpired,
         timeSpentSec,
+        allowedDurationSec: durationLimitSec,
+        expectedQuestionCount,
+        expectedScoredCount,
+        expectedUnscoredCount,
+        isComplete,
+        passStatus,
+        passingThresholdPercent: modeSettings.passing ? modeSettings.passing.thresholdPercent : null,
+        passingComparison: modeSettings.passing ? modeSettings.passing.comparison : null,
+        passingAppliesTo: modeSettings.passing ? modeSettings.passing.appliesTo : null,
+        passingScorePercent: passingPercent,
         totalQuestions: items.length,
         totalCorrect,
         totalIncorrect,
@@ -472,8 +629,10 @@
       const history = this.getHistory();
       history.unshift({
         attemptId: resultRecord.attemptId,
+        certificationId: resultRecord.certificationId,
         examId: resultRecord.examId,
         mode: resultRecord.mode,
+        modality: resultRecord.modality,
         completedAt: resultRecord.completedAt,
         timeSpentSec: resultRecord.timeSpentSec,
         scoredCorrect: resultRecord.scoredCorrect,
@@ -481,9 +640,9 @@
         scoredPct: resultRecord.scoredPct,
         overallPct: resultRecord.overallPct
       });
-      this.saveJSON(STORAGE_KEYS.HISTORY, history.slice(0, 100));
+      this.saveJSON(this.storageKey("history"), history.slice(0, this.appConfig.historyLimit));
 
-      localStorage.removeItem(STORAGE_KEYS.ACTIVE_SESSION);
+      localStorage.removeItem(this.storageKey("activeSession"));
       this.state.session = null;
       this.state.lastResult = resultRecord;
       this.state.reviewFilter = "all";
@@ -510,8 +669,11 @@
 
     renderDashboardView() {
       const history = this.getHistory();
-      const loadedExams = Object.values(window.DVA_C03_EXAMS);
-      const totalLoadedQuestions = loadedExams.reduce((acc, ex) => acc + (ex.questions ? ex.questions.length : 0), 0);
+      const examSettings = this.modes.fullExam;
+      const loadedExams = examSettings.exams.map(exam => this.getExamAvailability(exam));
+      const totalLoadedQuestions = loadedExams.reduce((sum, exam) => sum + exam.questionCount, 0);
+      const completeExamCount = loadedExams.filter(exam => exam.complete).length;
+      const totalExpectedQuestions = examSettings.exams.length * examSettings.questionCount;
       const avgScored = history.length
         ? Math.round((history.reduce((a, h) => a + h.scoredPct, 0) / history.length) * 10) / 10
         : null;
@@ -532,56 +694,60 @@
             </div>
             <div style="display:flex;gap:10px;">
               <button class="btn btn-primary btn-sm" onclick="App.resumeActiveSession()">Resume Session</button>
-              <button class="btn btn-secondary btn-sm" onclick="App.openModal('Discard Session?','Discard your active in-progress session?', () => { localStorage.removeItem('${STORAGE_KEYS.ACTIVE_SESSION}'); App.state.session = null; App.render(); })">Discard</button>
+              <button class="btn btn-secondary btn-sm" onclick="App.openModal('Discard Session?','Discard your active in-progress session?', () => { localStorage.removeItem('${this.storageKey("activeSession")}'); App.state.session = null; App.render(); })">Discard</button>
             </div>
           </div>
         `;
       }
 
-      const cardsHtml = EXAM_CATALOG.map(meta => {
-        const loaded = window.DVA_C03_EXAMS[meta.id];
-        const qList = loaded && Array.isArray(loaded.questions) ? loaded.questions : [];
-        const isReady = qList.length > 0;
+      const cardsHtml = examSettings.exams.map((meta, index) => {
+        const availability = loadedExams[index];
+        const qList = availability.questions;
+        const hasQuestions = availability.questionCount > 0;
 
-        let easy = 0, med = 0, hard = 0, multi = 0;
+        let easy = 0, med = 0, hard = 0;
         qList.forEach(q => {
           if (q.difficulty === "Easy") easy++;
           else if (q.difficulty === "Medium") med++;
           else if (q.difficulty === "Hard") hard++;
-          if (q.type === "multiple") multi++;
         });
 
-        const total = qList.length || 65;
-        const easyPct = isReady ? Math.round((easy / total) * 100) : 20;
-        const medPct = isReady ? Math.round((med / total) * 100) : 50;
-        const hardPct = isReady ? Math.max(0, 100 - easyPct - medPct) : 30;
+        const total = availability.questionCount;
+        const easyPct = total ? Math.round((easy / total) * 100) : 0;
+        const medPct = total ? Math.round((med / total) * 100) : 0;
+        const hardPct = total ? Math.max(0, 100 - easyPct - medPct) : 0;
 
         const examAttempts = history.filter(h => h.examId === meta.id);
         const bestScore = examAttempts.length ? Math.max(...examAttempts.map(a => a.scoredPct)) + "%" : "—";
         const latestScore = examAttempts.length ? examAttempts[0].scoredPct + "%" : "—";
+        const availabilityLabel = availability.complete
+          ? `Complete (${total} / ${examSettings.questionCount} Questions)`
+          : total
+            ? `Incomplete (${total} / ${examSettings.questionCount} Questions)`
+            : `Missing (0 / ${examSettings.questionCount} Questions)`;
 
         return `
-          <div class="exam-card ${isReady ? "" : "unavailable"}">
+          <div class="exam-card ${availability.complete ? "" : "unavailable"}">
             <div>
               <div class="exam-card-head">
                 <div>
-                  <div class="exam-num">Practice Exam ${meta.num} • ${total} Questions</div>
+                  <div class="exam-num">Practice Exam ${meta.number} • ${examSettings.questionCount} Questions</div>
                   <div class="exam-title">${escapeHtml(meta.title)}</div>
                 </div>
-                <span class="badge ${isReady ? "badge-ready" : "badge-pending"}">
-                  ${isReady ? "Loaded (" + total + " Qs)" : "Pending Pack"}
+                <span class="badge ${availability.complete ? "badge-ready" : "badge-pending"}">
+                  ${availabilityLabel}
                 </span>
               </div>
-              <p class="exam-meta">${escapeHtml(meta.focus)}</p>
+              <p class="exam-meta">${escapeHtml(meta.description)}</p>
               <div class="diff-strip" title="Difficulty Distribution">
                 <div class="diff-seg-easy" style="width:${easyPct}%"></div>
                 <div class="diff-seg-med" style="width:${medPct}%"></div>
                 <div class="diff-seg-hard" style="width:${hardPct}%"></div>
               </div>
               <div class="diff-legend">
-                <span>Easy: ${isReady ? easy + " (" + easyPct + "%)" : "20%"}</span>
-                <span>Medium: ${isReady ? med + " (" + medPct + "%)" : "50%"}</span>
-                <span>Hard: ${isReady ? hard + " (" + hardPct + "%)" : "30%"}</span>
+                <span>Easy: ${hasQuestions ? easy + " (" + easyPct + "%)" : "—"}</span>
+                <span>Medium: ${hasQuestions ? med + " (" + medPct + "%)" : "—"}</span>
+                <span>Hard: ${hasQuestions ? hard + " (" + hardPct + "%)" : "—"}</span>
               </div>
               <div class="exam-stats-row">
                 <div>
@@ -599,10 +765,10 @@
               </div>
             </div>
             <div class="exam-actions">
-              <button class="btn btn-teal" ${isReady ? "" : "disabled"} onclick="App.startExam('${meta.id}', 'study')">
-                Study Mode
+              <button class="btn btn-teal" ${hasQuestions ? "" : "disabled"} onclick="App.startExam('${meta.id}', 'study')">
+                ${availability.complete ? "Study Mode" : "Study Available Questions"}
               </button>
-              <button class="btn btn-primary" ${isReady ? "" : "disabled"} onclick="App.startExam('${meta.id}', 'simulation')">
+              <button class="btn btn-primary" ${availability.complete ? "" : "disabled"} onclick="App.startExam('${meta.id}', 'simulation')">
                 Exam Simulation
               </button>
             </div>
@@ -613,11 +779,11 @@
       return `
         <section class="hero-banner">
           <div class="hero-text">
-            <h1>AWS Certified Developer – Associate (DVA-C03) Exam Simulator</h1>
-            <p>Full-fidelity certification practice aligned with the 2026 DVA-C03 Exam Guide—including AI-assisted development (Kiro), Amazon Bedrock & AgentCore security, serverless architectures, containers, and observability.</p>
+            <h1>${escapeHtml(this.certification.name)} (${escapeHtml(this.certification.code)}) Exam Simulator</h1>
+            <p>Practice for your certification using timed exam simulations, study mode, and detailed answer explanations.</p>
             <div class="hero-pills">
-              <span class="pill">65 Questions / Exam (50 Scored + 15 Unscored)</span>
-              <span class="pill">160-Minute Official Timer</span>
+              <span class="pill">${examSettings.questionCount} Questions / Exam (${examSettings.scoring.scoredQuestionCount} Scored + ${examSettings.scoring.unscoredQuestionCount} Unscored)</span>
+              <span class="pill">${examSettings.durationMinutes}-Minute Exam Timer</span>
               <span class="pill">Single & Multiple Response</span>
               <span class="pill">Full Per-Option Explanations</span>
               <span class="pill">100% Offline Local Storage</span>
@@ -629,9 +795,9 @@
 
         <section class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-label">Loaded Question Bank</div>
-            <div class="kpi-value">${totalLoadedQuestions} <span style="font-size:15px;font-weight:600;color:var(--text-muted)">/ 650</span></div>
-            <div class="kpi-sub">${loadedExams.length} of 10 practice exams ready</div>
+            <div class="kpi-label">Full Exam Questions Available</div>
+            <div class="kpi-value">${totalLoadedQuestions} <span style="font-size:15px;font-weight:600;color:var(--text-muted)">/ ${totalExpectedQuestions}</span></div>
+            <div class="kpi-sub">${completeExamCount} of ${examSettings.simulationCount} practice exams complete</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Completed Attempts</div>
@@ -641,35 +807,35 @@
           <div class="kpi-card">
             <div class="kpi-label">Average Scored Accuracy</div>
             <div class="kpi-value">${avgScored !== null ? avgScored + "%" : "—"}</div>
-            <div class="kpi-sub">Calculated on 50 scored items/exam</div>
+            <div class="kpi-sub">Based on scored questions from completed attempts</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Best Scored Accuracy</div>
             <div class="kpi-value">${bestOverall !== null ? bestOverall + "%" : "—"}</div>
-            <div class="kpi-sub">Official passing benchmark: 720 / 1000</div>
+            <div class="kpi-sub">${examSettings.passing ? `Configured benchmark: ${examSettings.passing.comparison === "greater-than" ? ">" : "≥"} ${examSettings.passing.thresholdPercent}%` : "Informational result"}</div>
           </div>
         </section>
 
         <section class="blueprint-bar">
           <div class="blueprint-header">
-            <h2>Official DVA-C03 (2026) Content Domain Weighting</h2>
-            <span style="font-size:12.5px;color:var(--text-muted);">50 scored questions follow exact domain weights; 15 unscored pretest questions are distributed across domains</span>
+            <h2>Content Domain Weighting</h2>
+            <span style="font-size:12.5px;color:var(--text-muted);">${examSettings.scoring.scoredQuestionCount} scored questions; ${examSettings.scoring.unscoredQuestionCount} unscored questions</span>
           </div>
           <div class="domain-chips">
-            ${DOMAINS.map(d => `
+            ${this.certification.domains.map(d => `
               <div class="domain-chip">
                 <div class="domain-chip-top">
                   <span>${escapeHtml(d.name)}</span>
-                  <span style="color:var(--aws-orange)">${d.weight}</span>
+                  <span style="color:var(--aws-orange)">${d.weightPercent}%</span>
                 </div>
-                <div class="domain-chip-sub">~${d.scoredTarget} scored questions per exam</div>
+                <div class="domain-chip-sub">${d.scoredQuestionCount} scored questions per exam</div>
               </div>
             `).join("")}
           </div>
         </section>
 
         <div class="section-title">
-          <span>Practice Examinations (10-Exam Suite)</span>
+          <span>Full Exam Practice (${examSettings.exams.length} configured)</span>
           <span style="font-size:13px;font-weight:500;color:var(--text-muted);">Questions & answer options are randomized on every new attempt</span>
         </div>
 
@@ -691,12 +857,10 @@
       const progressPct = Math.round((answeredCount / total) * 100);
       const userAns = s.answers[q.id] || [];
       const isStudySubmitted = s.mode === "study" && !!s.submitted[q.id];
-      const isMulti = q.type === "multiple";
+      const isMulti = isMultipleChoice(q);
 
-      // Display letters A, B, C, D, E... mapped to randomized original option keys
-      const displayLetters = ["A", "B", "C", "D", "E", "F"];
       const optionsHtml = entry.optionOrder.map((origKey, optIdx) => {
-        const dispLetter = displayLetters[optIdx];
+        const dispLetter = DISPLAY_LETTERS[optIdx];
         const checked = userAns.includes(origKey);
         const isCorrectOpt = q.correctAnswers.includes(origKey);
 
@@ -729,12 +893,12 @@
       if (isStudySubmitted) {
         const isUserRight = setsEqual(userAns, q.correctAnswers);
         const correctDispLetters = entry.optionOrder
-          .map((origKey, i) => q.correctAnswers.includes(origKey) ? displayLetters[i] : null)
+          .map((origKey, i) => q.correctAnswers.includes(origKey) ? DISPLAY_LETTERS[i] : null)
           .filter(Boolean)
           .join(", ");
 
         const optExpCards = entry.optionOrder.map((origKey, i) => {
-          const dispLetter = displayLetters[i];
+          const dispLetter = DISPLAY_LETTERS[i];
           const ok = q.correctAnswers.includes(origKey);
           return `
             <div class="exp-opt-card ${ok ? "is-correct" : "is-incorrect"}">
@@ -781,8 +945,11 @@
       }).join("");
 
       const remSec = this.getRemainingSeconds(s);
+      const timerWarnings = this.appConfig.timerWarningsMinutes;
+      const firstWarningSeconds = timerWarnings[0] * 60;
+      const finalWarningSeconds = timerWarnings[timerWarnings.length - 1] * 60;
       const timerHtml = s.mode === "simulation"
-        ? `<div class="timer-box ${remSec <= 300 ? "warn-5" : remSec <= 900 ? "warn-15" : ""}" id="examTimerBox">
+        ? `<div class="timer-box ${remSec <= finalWarningSeconds ? "warn-final" : remSec <= firstWarningSeconds ? "warn-first" : ""}" id="examTimerBox">
              <span>⏱</span>
              <span id="examTimerDisplay">${formatDuration(remSec)}</span>
            </div>`
@@ -791,7 +958,7 @@
       return `
         <div class="exam-header-bar">
           <div>
-            <strong style="font-size:15px;">${escapeHtml(s.examId.toUpperCase())}</strong>
+            <strong style="font-size:15px;">${escapeHtml(this.certification.code)} • ${escapeHtml(s.examId.toUpperCase())}</strong>
             <span style="color:var(--text-muted);font-size:13px;margin-left:8px;">Question ${idx + 1} of ${total}</span>
           </div>
 
@@ -883,8 +1050,12 @@
 
     renderResultsView() {
       const r = this.state.lastResult;
-      const passedBenchmark = r.scoredPct >= 72.0;
-      const displayLetters = ["A", "B", "C", "D", "E", "F"];
+      const passingSymbol = r.passingComparison === "greater-than" ? ">" : "≥";
+      const passBadge = r.passStatus === null
+        ? r.isComplete ? "INFORMATIONAL RESULT" : `INCOMPLETE (${r.totalQuestions} / ${r.expectedQuestionCount} QUESTIONS)`
+        : r.passStatus
+          ? `PASSING THRESHOLD MET (${passingSymbol} ${r.passingThresholdPercent}%)`
+          : `BELOW PASSING THRESHOLD (${passingSymbol} ${r.passingThresholdPercent}%)`;
 
       const domainBarsHtml = r.domainStats.map(d => {
         const scoredRate = d.totalScored > 0 ? Math.round((d.correctScored / d.totalScored) * 100) : 0;
@@ -913,16 +1084,16 @@
       const reviewHtml = filteredItems.map(item => {
         const q = item.question;
         const userLetters = item.optionOrder
-          .map((origKey, i) => item.userAnswers.includes(origKey) ? displayLetters[i] : null)
+          .map((origKey, i) => item.userAnswers.includes(origKey) ? DISPLAY_LETTERS[i] : null)
           .filter(Boolean)
           .join(", ") || "Unanswered";
         const correctLetters = item.optionOrder
-          .map((origKey, i) => q.correctAnswers.includes(origKey) ? displayLetters[i] : null)
+          .map((origKey, i) => q.correctAnswers.includes(origKey) ? DISPLAY_LETTERS[i] : null)
           .filter(Boolean)
           .join(", ");
 
         const optionsReview = item.optionOrder.map((origKey, i) => {
-          const letter = displayLetters[i];
+          const letter = DISPLAY_LETTERS[i];
           const isCorr = q.correctAnswers.includes(origKey);
           const isUser = item.userAnswers.includes(origKey);
           return `
@@ -945,7 +1116,7 @@
                   ${item.isCorrect ? "✓ Correct" : item.isAnswered ? "✕ Incorrect" : "— Unanswered"}
                 </span>
                 <span class="badge badge-pending" style="margin-left:6px;">
-                  ${q.scored ? "Scored Item" : "Unscored Pretest Item"}
+                  ${q.scored === true ? "Scored Item" : "Unscored Item"}
                 </span>
                 ${item.isMarked ? `<span class="badge" style="background:var(--marked-bg);color:var(--marked);margin-left:6px;">★ Marked</span>` : ""}
               </div>
@@ -979,8 +1150,8 @@
         <section class="results-hero">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:14px;">
             <div>
-              <span class="badge ${passedBenchmark ? "badge-ready" : "badge-diff-Hard"}">
-                ${passedBenchmark ? "BENCHMARK MET (≥ 72% SCORED)" : "BELOW BENCHMARK (< 72% SCORED)"}
+              <span class="badge ${r.passStatus === null ? "badge-pending" : r.passStatus ? "badge-ready" : "badge-diff-Hard"}">
+                ${passBadge}
               </span>
               <h1 style="font-size:22px;margin-top:8px;">${escapeHtml(r.examTitle)}</h1>
               <p style="font-size:13.5px;color:var(--text-secondary);">
@@ -995,13 +1166,13 @@
           </div>
 
           <div class="score-cards-row">
-            <div class="score-box ${passedBenchmark ? "primary-pass" : "primary-fail"}">
-              <div class="kpi-label">Primary Scored Accuracy (50 Items)</div>
+            <div class="score-box ${r.passStatus === null ? "" : r.passStatus ? "primary-pass" : "primary-fail"}">
+              <div class="kpi-label">Scored Accuracy (${r.scoredTotal} Items)</div>
               <div class="kpi-value">${r.scoredPct}%</div>
-              <div class="kpi-sub">${r.scoredCorrect} / ${r.scoredTotal} scored questions correct (Ref. Passing: 720/1000)</div>
+              <div class="kpi-sub">${r.scoredCorrect} / ${r.scoredTotal} scored questions correct</div>
             </div>
             <div class="score-box">
-              <div class="kpi-label">Overall Accuracy (All 65 Items)</div>
+              <div class="kpi-label">Overall Accuracy (${r.totalQuestions} Items)</div>
               <div class="kpi-value">${r.overallPct}%</div>
               <div class="kpi-sub">${r.totalCorrect} / ${r.totalQuestions} total questions correct</div>
             </div>
@@ -1017,13 +1188,20 @@
             <div class="score-box">
               <div class="kpi-label">Time Spent</div>
               <div class="kpi-value" style="font-size:24px;">${formatDuration(r.timeSpentSec)}</div>
-              <div class="kpi-sub">Out of 02:40:00 (160 minutes)</div>
+              <div class="kpi-sub">Out of ${formatDuration(r.allowedDurationSec)}</div>
             </div>
           </div>
 
-          <div class="disclaimer-note">
-            <strong>Scoring Notice:</strong> The official AWS Certified Developer – Associate (DVA-C03) exam uses a compensatory scaled scoring model (100–1,000, passing score 720) across 50 scored questions, while 15 unscored pretest questions do not count toward your score. Raw practice percentages shown here are diagnostic indicators and do not directly convert to an official AWS scaled score or guarantee exam passage.
-          </div>
+          ${r.isComplete ? `
+            <div class="disclaimer-note">
+              <strong>Scoring Notice:</strong> Practice percentages are diagnostic and do not represent an official certification score.
+              ${r.passStatus === null ? "This modality has no mandatory passing threshold." : `The configured passing rule is ${r.passingComparison === "greater-than" ? "greater than" : "at least"} ${r.passingThresholdPercent}% on ${r.passingAppliesTo === "scored-questions" ? "scored questions" : "all questions"}.`}
+            </div>
+          ` : `
+            <div class="disclaimer-note">
+              <strong>Incomplete Question Bank:</strong> ${r.totalQuestions} of ${r.expectedQuestionCount} required questions were available. This result is diagnostic only and no passing status is assigned.
+            </div>
+          `}
         </section>
 
         <section class="blueprint-bar">

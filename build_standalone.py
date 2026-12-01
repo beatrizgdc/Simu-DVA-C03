@@ -28,6 +28,16 @@ html = html.replace(
     f"<script>\n{registry}\n</script>",
 )
 
+for config_path in (
+    "config/app.config.js",
+    "config/certifications/aws-dva-c03.config.js",
+):
+    config_script = read_text(config_path).strip()
+    html = html.replace(
+        f'<script src="{config_path}"></script>',
+        f"<script>\n{config_script}\n</script>",
+    )
+
 exam_scripts = []
 for exam_path in sorted((ROOT / "data/exams").glob("exam_*.js")):
     exam_scripts.append(
