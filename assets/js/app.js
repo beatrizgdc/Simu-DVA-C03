@@ -49,6 +49,13 @@
     certification: null,
     state: {
       view: "dashboard", // dashboard | exam | results
+      navigation: {
+        page: "home",
+        technologyId: null,
+        certificationId: null,
+        modality: null,
+        domainId: null
+      },
       session: null,
       lastResult: null,
       reviewFilter: "all",
@@ -81,10 +88,26 @@
 
     initializeFromStorage() {
       this.restoreCustomPacks();
+      this.restoreActiveSession();
+      this.render();
+    },
+
+    restoreActiveSession() {
+      this.state.session = null;
+      this.state.view = "dashboard";
       const savedSession = this.loadJSON(this.storageKey("activeSession"), null);
       if (savedSession && this.getExamBank()[savedSession.examId]) {
         savedSession.certificationId = savedSession.certificationId || this.certification.id;
         savedSession.modality = savedSession.modality || "fullExam";
+        const savedExam = this.getModeExams(savedSession.modality, savedSession.domainId)
+          .find(exam => exam.id === savedSession.examId);
+        savedSession.bankComplete = savedSession.bankComplete === undefined
+          ? !!savedExam && this.getExamAvailability(
+            savedExam,
+            savedSession.modality,
+            savedSession.domainId
+          ).complete
+          : savedSession.bankComplete;
         this.state.session = savedSession;
         if (savedSession.mode === "simulation") {
           const remaining = this.getRemainingSeconds(savedSession);
@@ -98,7 +121,6 @@
           this.state.view = "exam";
         }
       }
-      this.render();
     },
 
     validateConfiguration(appConfig, certification) {
@@ -135,6 +157,19 @@
       const fullExam = certification.modes.fullExam;
       if (!Array.isArray(fullExam.exams) || fullExam.exams.length !== fullExam.simulationCount) {
         return "The full exam catalog does not match its configured simulation count.";
+      }
+      const domainPractice = certification.modes.domainPractice;
+      if (!Array.isArray(domainPractice.domains) ||
+          domainPractice.domains.length !== certification.domains.length ||
+          domainPractice.domains.some(domain =>
+            !certification.domains.some(certificationDomain => certificationDomain.id === domain.id) ||
+            !Array.isArray(domain.exams) || domain.exams.length !== domainPractice.simulationsPerDomain
+          )) {
+        return "The domain-practice catalog does not match its configured domains and exam count.";
+      }
+      const warmup = certification.modes.warmup;
+      if (!Array.isArray(warmup.exams) || warmup.exams.length !== warmup.simulationCount) {
+        return "The Warmup catalog does not match its configured simulation count.";
       }
       if (certification.questionBanks.some(bank =>
         !bank || !certification.modes[bank.modality] || !bank.examId || !bank.src
@@ -273,6 +308,99 @@
     goHome() {
       this.stopTimerLoop();
       this.state.view = "dashboard";
+      this.state.navigation = {
+        page: "home",
+        technologyId: null,
+        certificationId: null,
+        modality: null,
+        domainId: null
+      };
+      this.render();
+    },
+
+    openTechnology(technologyId) {
+      const technology = this.appConfig.technologies.find(item => item.id === technologyId);
+      if (!technology) return;
+      this.stopTimerLoop();
+      this.state.navigation = { page: "technology", technologyId, certificationId: null, modality: null, domainId: null };
+      this.state.view = "dashboard";
+      this.render();
+    },
+
+    openCertification(certificationId) {
+      const certification = window.CERTIFICATION_CONFIGS[certificationId];
+      if (!certification) return;
+      const configError = this.validateConfiguration(this.appConfig, certification);
+      if (configError) {
+        this.showToast(`Certification configuration is invalid: ${configError}`, true);
+        return;
+      }
+      this.stopTimerLoop();
+      return window.loadCertificationQuestionBanks(certificationId, certification.questionBanks)
+        .then(() => {
+          this.certification = certification;
+          this.restoreCustomPacks();
+          this.restoreActiveSession();
+          this.state.navigation = {
+            page: "certification",
+            technologyId: this.state.navigation.technologyId,
+            certificationId,
+            modality: null,
+            domainId: null
+          };
+          if (this.state.session && this.state.session.mode === "simulation") {
+            this.startTimerLoop();
+          }
+          this.render();
+        })
+        .catch(error => {
+          console.error("Certification question bank loading failed:", error);
+          this.showToast(`Unable to open certification: ${error.message}`, true);
+        });
+    },
+
+    openMode(modality) {
+      if (!this.modes[modality]) return;
+      this.stopTimerLoop();
+      this.state.navigation = {
+        ...this.state.navigation,
+        page: modality === "domainPractice" ? "domain-list" : "exam-list",
+        modality,
+        domainId: null
+      };
+      this.state.view = "dashboard";
+      this.render();
+    },
+
+    openDomain(domainId) {
+      if (!this.certification.domains.some(domain => domain.id === domainId)) return;
+      this.stopTimerLoop();
+      this.state.navigation = { ...this.state.navigation, page: "exam-list", domainId };
+      this.render();
+    },
+
+    goBack() {
+      const navigation = this.state.navigation;
+      if (navigation.page === "technology") {
+        this.goHome();
+      } else if (navigation.page === "certification") {
+        this.openTechnology(navigation.technologyId);
+      } else if (navigation.page === "domain-list" || navigation.page === "exam-list") {
+        if (navigation.modality === "domainPractice" && navigation.domainId) {
+          this.state.navigation = { ...navigation, page: "domain-list", domainId: null };
+          this.render();
+        } else if (navigation.modality) {
+          this.openCertification(navigation.certificationId);
+        } else {
+          this.goHome();
+        }
+      } else {
+        this.goHome();
+      }
+    },
+
+    backToCatalog() {
+      this.state.view = "dashboard";
       this.render();
     },
 
@@ -287,33 +415,58 @@
       );
     },
 
-    getExamAvailability(examMeta, modality = "fullExam") {
-      const exam = this.getExamBank()[examMeta.id];
+    getExamAvailability(examMeta, modality = "fullExam", domainId = null) {
+      const bankId = examMeta.bankId || examMeta.id;
+      const exam = this.getExamBank()[bankId];
       const questions = exam && Array.isArray(exam.questions) ? exam.questions : [];
       const settings = this.modes[modality];
-      const scoredCount = questions.filter(question => question.scored === true).length;
-      const unscoredCount = questions.filter(question => question.scored === false).length;
-      const validationErrors = this.validateQuestionBank(examMeta.id, questions);
+      if (!settings) {
+        return {
+          exam: null, questions: [], bankId, questionCount: 0,
+          scoredCount: 0, unscoredCount: 0, complete: false,
+          status: "missing", validationErrors: ["The modality is not configured."]
+        };
+      }
+      const scoredCount = questions.filter(question => question && question.scored === true).length;
+      const unscoredCount = questions.filter(question => question && question.scored === false).length;
+      const validationErrors = this.validateQuestionBank(bankId, questions, modality, domainId);
+      const distributionMet = settings.distribution && settings.distribution.domainScoped
+        ? questions.every(question =>
+          question && question.domain === this.certification.domains.find(domain => domain.id === domainId)?.name
+        )
+        : settings.distribution && settings.distribution.requireAllDomains
+          ? this.certification.domains.every(domain =>
+            questions.some(question => question && question.domain === domain.name)
+          )
+          : settings.distribution && settings.distribution.useCertificationScoredDomainCounts
+            ? this.certification.domains.every(domain =>
+                questions.filter(question =>
+                  question && question.domain === domain.name && question.scored === true
+                ).length === domain.scoredQuestionCount
+              )
+            : true;
       const complete = questions.length > 0 &&
         questions.length === settings.questionCount &&
         scoredCount === settings.scoring.scoredQuestionCount &&
         unscoredCount === settings.scoring.unscoredQuestionCount &&
-        validationErrors.length === 0;
+        validationErrors.length === 0 &&
+        distributionMet;
       return {
         exam,
         questions,
+        bankId,
         questionCount: questions.length,
         scoredCount,
         unscoredCount,
         complete,
-        status: questions.length === 0 ? "missing" : complete ? "complete" : "incomplete",
+        status: !exam ? "missing" : complete ? "complete" : "incomplete",
         validationErrors
       };
     },
 
-    validateQuestionBank(examId, questions) {
+    validateQuestionBank(examId, questions, modality = "fullExam", domainId = null) {
       const questionIds = new Set();
-      const domainNames = new Set(this.certification.domains.map(domain => domain.name));
+      const domainByName = new Map(this.certification.domains.map(domain => [domain.name, domain]));
       const errors = [];
       questions.forEach((question, index) => {
         const label = question && question.id ? question.id : `question at index ${index}`;
@@ -328,7 +481,7 @@
           typeof question.id === "string" &&
           question.examId === examId &&
           typeof question.domain === "string" &&
-          domainNames.has(question.domain) &&
+          domainByName.has(question.domain) &&
           typeof question.skill === "string" &&
           typeof question.difficulty === "string" &&
           ["single", "multi", "multiple"].includes(question.type) &&
@@ -344,24 +497,59 @@
         if (!fieldsValid) errors.push(`${label}: one or more required fields are invalid.`);
         if (questionIds.has(question.id)) errors.push(`${label}: duplicate question ID.`);
         questionIds.add(question.id);
+
+        const questionDomain = domainByName.get(question.domain);
+        if (questionDomain && this.modes[modality].distribution?.domainScoped &&
+            questionDomain.id !== domainId) {
+          errors.push(`${label}: question belongs to a different practice domain.`);
+        }
       });
       return errors;
     },
 
-    startExam(examId, mode) {
-      const exam = this.getExamBank()[examId];
-      if (!exam || !Array.isArray(exam.questions) || exam.questions.length === 0) {
-        this.showToast("This exam pack has not been loaded yet.", true);
+    getModeExams(modality, domainId = null) {
+      const settings = this.modes[modality];
+      let exams = [];
+      if (modality === "domainPractice") {
+        const domain = settings.domains.find(item => item.id === domainId);
+        exams = domain ? domain.exams : [];
+      } else {
+        exams = settings.exams || [];
+      }
+      return exams.map(exam => ({ ...exam, bankId: exam.bankId || exam.id }));
+    },
+
+    startExam(examId, mode, modality = null, domainId = null) {
+      if (!["study", "simulation"].includes(mode)) {
+        this.showToast("Choose a valid study or simulation mode.", true);
         return;
       }
-      const availability = this.getExamAvailability({ id: examId });
+      const navigation = this.state.navigation;
+      modality = modality || navigation.modality || "fullExam";
+      domainId = domainId || navigation.domainId || null;
+      const settings = this.modes[modality];
+      if (!settings) {
+        this.showToast("This exam modality is not configured.", true);
+        return;
+      }
+      const examMeta = this.getModeExams(modality, domainId).find(item => item.id === examId);
+      if (!examMeta) {
+        this.showToast("This practice exam is not configured.", true);
+        return;
+      }
+      const availability = this.getExamAvailability(examMeta, modality, domainId);
+      const exam = availability.exam;
+      if (!exam || !Array.isArray(exam.questions) || exam.questions.length === 0) {
+        this.showToast("Questions for this practice exam are not available yet.", true);
+        return;
+      }
       if (availability.validationErrors.length > 0) {
-        this.showToast("This exam pack contains invalid question data and cannot be started.", true);
+        this.showToast("This exam bank does not meet the requirements for this practice.", true);
         return;
       }
       if (mode === "simulation" && !availability.complete) {
         this.showToast(
-          `This exam pack is incomplete: ${availability.questionCount} of ${this.modes.fullExam.questionCount} questions available.`,
+          `This practice exam is incomplete: ${availability.questionCount} of ${settings.questionCount} questions available.`,
           true
         );
         return;
@@ -383,13 +571,15 @@
           attemptId: "att-" + Date.now(),
           certificationId: this.certification.id,
           examId: examId,
-          modality: "fullExam",
+          modality,
+          domainId,
           mode: mode, // "study" | "simulation"
           startedAt: Date.now(),
-          durationSec: this.modes.fullExam.durationMinutes * 60,
-          expectedQuestionCount: this.modes.fullExam.questionCount,
-          expectedScoredCount: this.modes.fullExam.scoring.scoredQuestionCount,
-          expectedUnscoredCount: this.modes.fullExam.scoring.unscoredQuestionCount,
+          durationSec: settings.durationMinutes * 60,
+          expectedQuestionCount: settings.questionCount,
+          expectedScoredCount: settings.scoring.scoredQuestionCount,
+          expectedUnscoredCount: settings.scoring.unscoredQuestionCount,
+          bankComplete: availability.complete,
           currentIndex: 0,
           questionOrder: shuffledQuestions,
           answers: {},      // qid -> array of original option keys e.g. ["B"]
@@ -424,6 +614,15 @@
       if (!s) return;
       s.certificationId = s.certificationId || this.certification.id;
       s.modality = s.modality || "fullExam";
+      if (s.bankComplete === undefined) {
+        const examMeta = this.getModeExams(s.modality, s.domainId)
+          .find(exam => exam.id === s.examId);
+        s.bankComplete = !!examMeta && this.getExamAvailability(
+          examMeta,
+          s.modality,
+          s.domainId
+        ).complete;
+      }
       this.state.session = s;
       this.state.view = "exam";
       if (s.mode === "simulation") {
@@ -646,11 +845,13 @@
       const expectedQuestionCount = s.expectedQuestionCount || modeSettings.questionCount;
       const expectedScoredCount = s.expectedScoredCount || modeSettings.scoring.scoredQuestionCount;
       const expectedUnscoredCount = s.expectedUnscoredCount || modeSettings.scoring.unscoredQuestionCount;
-      const isComplete = items.length === expectedQuestionCount &&
+      const isComplete = s.bankComplete === true &&
+        items.length === expectedQuestionCount &&
         scoredTotal === expectedScoredCount &&
         items.length - scoredTotal === expectedUnscoredCount;
-      const passingPercent = modeSettings.passing &&
-        modeSettings.passing.appliesTo === "scored-questions" ? scoredPct : overallPct;
+      const passingPercent = modeSettings.passing
+        ? modeSettings.passing.appliesTo === "scored-questions" ? scoredPct : overallPct
+        : null;
       const passStatus = !modeSettings.passing || !isComplete
         ? null
         : modeSettings.passing.comparison === "greater-than"
@@ -663,6 +864,7 @@
         examId: s.examId,
         examTitle: exam ? exam.title : s.examId,
         modality: s.modality || "fullExam",
+        domainId: s.domainId || null,
         mode: s.mode,
         completedAt: new Date().toISOString(),
         autoExpired,
@@ -671,6 +873,7 @@
         expectedQuestionCount,
         expectedScoredCount,
         expectedUnscoredCount,
+        answeredCount: items.filter(item => item.isAnswered).length,
         isComplete,
         passStatus,
         passingThresholdPercent: modeSettings.passing ? modeSettings.passing.thresholdPercent : null,
@@ -697,12 +900,26 @@
         examId: resultRecord.examId,
         mode: resultRecord.mode,
         modality: resultRecord.modality,
+        domainId: resultRecord.domainId,
         completedAt: resultRecord.completedAt,
         timeSpentSec: resultRecord.timeSpentSec,
+        answeredCount: resultRecord.answeredCount,
+        totalQuestions: resultRecord.totalQuestions,
+        totalCorrect: resultRecord.totalCorrect,
+        totalIncorrect: resultRecord.totalIncorrect,
+        totalUnanswered: resultRecord.totalUnanswered,
+        overallPct: resultRecord.overallPct,
+        passStatus: resultRecord.passStatus,
+        expectedQuestionCount: resultRecord.expectedQuestionCount,
+        expectedScoredCount: resultRecord.expectedScoredCount,
+        expectedUnscoredCount: resultRecord.expectedUnscoredCount,
+        passingThresholdPercent: resultRecord.passingThresholdPercent,
+        passingComparison: resultRecord.passingComparison,
+        passingScorePercent: resultRecord.passingScorePercent,
+        domainStats: resultRecord.domainStats,
         scoredCorrect: resultRecord.scoredCorrect,
         scoredTotal: resultRecord.scoredTotal,
         scoredPct: resultRecord.scoredPct,
-        overallPct: resultRecord.overallPct
       });
       this.saveJSON(this.storageKey("history"), history.slice(0, this.appConfig.historyLimit));
 
@@ -732,180 +949,246 @@
     },
 
     renderDashboardView() {
-      const history = this.getHistory();
-      const examSettings = this.modes.fullExam;
-      const loadedExams = examSettings.exams.map(exam => this.getExamAvailability(exam));
-      const totalLoadedQuestions = loadedExams.reduce((sum, exam) => sum + exam.questionCount, 0);
-      const completeExamCount = loadedExams.filter(exam => exam.complete).length;
-      const totalExpectedQuestions = examSettings.exams.length * examSettings.questionCount;
-      const avgScored = history.length
-        ? Math.round((history.reduce((a, h) => a + h.scoredPct, 0) / history.length) * 10) / 10
-        : null;
-      const bestOverall = history.length
-        ? Math.max(...history.map(h => h.scoredPct))
-        : null;
+      const { page } = this.state.navigation;
+      if (page === "home") return this.renderHomeView();
+      if (page === "technology") return this.renderTechnologyView();
+      if (page === "certification") return this.renderCertificationView();
+      if (page === "domain-list") return this.renderDomainListView();
+      return this.renderExamCatalogView();
+    },
 
-      let activeHtml = "";
-      if (this.state.session) {
-        const s = this.state.session;
-        const answered = s.questionOrder.filter(x => (s.answers[x.qid] || []).length > 0).length;
-        const modeLabel = s.mode === "simulation" ? "Exam Simulation Mode" : "Study Mode";
-        activeHtml = `
-          <div class="resume-banner">
-            <div>
-              <strong>In-Progress Session Detected:</strong> ${escapeHtml(s.examId.toUpperCase())} (${modeLabel}) —
-              Question ${s.currentIndex + 1} of ${s.questionOrder.length} (${answered} answered)
-            </div>
-            <div style="display:flex;gap:10px;">
-              <button class="btn btn-primary btn-sm" onclick="App.resumeActiveSession()">Resume Session</button>
-              <button class="btn btn-secondary btn-sm" onclick="App.openModal('Discard Session?','Discard your active in-progress session?', () => { localStorage.removeItem('${this.storageKey("activeSession")}'); App.state.session = null; App.render(); })">Discard</button>
-            </div>
-          </div>
-        `;
+    renderBreadcrumb() {
+      const nav = this.state.navigation;
+      const technology = this.appConfig.technologies.find(item => item.id === nav.technologyId);
+      const parts = [{ label: "Home", action: "App.goHome()" }];
+      if (technology) parts.push({ label: technology.name, action: `App.openTechnology('${technology.id}')` });
+      if (nav.certificationId) {
+        parts.push({ label: this.certification.name, action: `App.openCertification('${nav.certificationId}')` });
       }
-
-      const cardsHtml = examSettings.exams.map((meta, index) => {
-        const availability = loadedExams[index];
-        const qList = availability.questions;
-        const hasQuestions = availability.questionCount > 0;
-
-        let easy = 0, med = 0, hard = 0;
-        qList.forEach(q => {
-          if (q.difficulty === "Easy") easy++;
-          else if (q.difficulty === "Medium") med++;
-          else if (q.difficulty === "Hard") hard++;
+      if (nav.modality) {
+        const mode = this.modes[nav.modality];
+        parts.push({
+          label: mode.label,
+          action: `App.openMode('${nav.modality}')`
         });
-
-        const total = availability.questionCount;
-        const easyPct = total ? Math.round((easy / total) * 100) : 0;
-        const medPct = total ? Math.round((med / total) * 100) : 0;
-        const hardPct = total ? Math.max(0, 100 - easyPct - medPct) : 0;
-
-        const examAttempts = history.filter(h => h.examId === meta.id);
-        const bestScore = examAttempts.length ? Math.max(...examAttempts.map(a => a.scoredPct)) + "%" : "—";
-        const latestScore = examAttempts.length ? examAttempts[0].scoredPct + "%" : "—";
-        const availabilityLabel = availability.complete
-          ? `Complete (${total} / ${examSettings.questionCount} Questions)`
-          : total
-            ? `Incomplete (${total} / ${examSettings.questionCount} Questions)`
-            : `Missing (0 / ${examSettings.questionCount} Questions)`;
-
-        return `
-          <div class="exam-card ${availability.complete ? "" : "unavailable"}">
-            <div>
-              <div class="exam-card-head">
-                <div>
-                  <div class="exam-num">Practice Exam ${meta.number} • ${examSettings.questionCount} Questions</div>
-                  <div class="exam-title">${escapeHtml(meta.title)}</div>
-                </div>
-                <span class="badge ${availability.complete ? "badge-ready" : "badge-pending"}">
-                  ${availabilityLabel}
-                </span>
-              </div>
-              <p class="exam-meta">${escapeHtml(meta.description)}</p>
-              <div class="diff-strip" title="Difficulty Distribution">
-                <div class="diff-seg-easy" style="width:${easyPct}%"></div>
-                <div class="diff-seg-med" style="width:${medPct}%"></div>
-                <div class="diff-seg-hard" style="width:${hardPct}%"></div>
-              </div>
-              <div class="diff-legend">
-                <span>Easy: ${hasQuestions ? easy + " (" + easyPct + "%)" : "—"}</span>
-                <span>Medium: ${hasQuestions ? med + " (" + medPct + "%)" : "—"}</span>
-                <span>Hard: ${hasQuestions ? hard + " (" + hardPct + "%)" : "—"}</span>
-              </div>
-              <div class="exam-stats-row">
-                <div>
-                  <div class="stat-mini-label">Attempts</div>
-                  <div class="stat-mini-val">${examAttempts.length}</div>
-                </div>
-                <div>
-                  <div class="stat-mini-label">Best Scored</div>
-                  <div class="stat-mini-val">${bestScore}</div>
-                </div>
-                <div>
-                  <div class="stat-mini-label">Latest Scored</div>
-                  <div class="stat-mini-val">${latestScore}</div>
-                </div>
-              </div>
-            </div>
-            <div class="exam-actions">
-              <button class="btn btn-teal" ${hasQuestions ? "" : "disabled"} onclick="App.startExam('${meta.id}', 'study')">
-                ${availability.complete ? "Study Mode" : "Study Available Questions"}
-              </button>
-              <button class="btn btn-primary" ${availability.complete ? "" : "disabled"} onclick="App.startExam('${meta.id}', 'simulation')">
-                Exam Simulation
-              </button>
-            </div>
-          </div>
-        `;
-      }).join("");
-
+      }
+      if (nav.domainId) {
+        const domain = this.certification.domains.find(item => item.id === nav.domainId);
+        if (domain) parts.push({ label: domain.shortName, action: null });
+      }
       return `
+        <nav class="breadcrumbs" aria-label="Breadcrumb">
+          ${parts.map((part, index) => `
+            ${index ? `<span aria-hidden="true">/</span>` : ""}
+            ${part.action && index < parts.length - 1
+              ? `<button class="breadcrumb-link" onclick="${part.action}">${escapeHtml(part.label)}</button>`
+              : `<span aria-current="page">${escapeHtml(part.label)}</span>`}
+          `).join("")}
+        </nav>
+      `;
+    },
+
+    renderActiveSessionBanner() {
+      const session = this.state.session;
+      if (!session) return "";
+      const answered = session.questionOrder.filter(item =>
+        (session.answers[item.qid] || []).length > 0
+      ).length;
+      return `
+        <div class="resume-banner">
+          <div><strong>In-Progress Session:</strong> ${escapeHtml(session.examId.toUpperCase())} —
+            Question ${session.currentIndex + 1} of ${session.questionOrder.length} (${answered} answered)</div>
+          <button class="btn btn-primary btn-sm" onclick="App.resumeActiveSession()">Resume Session</button>
+        </div>
+      `;
+    },
+
+    renderHomeView() {
+      const technologies = this.appConfig.technologies.map(technology => `
+        <button class="navigation-card" onclick="App.openTechnology('${technology.id}')">
+          <span class="navigation-card-eyebrow">Certification technology</span>
+          <strong>${escapeHtml(technology.name)}</strong>
+          <span>${technology.certificationIds.length} certification available</span>
+        </button>
+      `).join("");
+      return `
+        ${this.renderBreadcrumb()}
         <section class="hero-banner">
           <div class="hero-text">
-            <h1>${escapeHtml(this.certification.name)} (${escapeHtml(this.certification.code)}) Exam Simulator</h1>
-            <p>Practice for your certification using timed exam simulations, study mode, and detailed answer explanations.</p>
-            <div class="hero-pills">
-              <span class="pill">${examSettings.questionCount} Questions / Exam (${examSettings.scoring.scoredQuestionCount} Scored + ${examSettings.scoring.unscoredQuestionCount} Unscored)</span>
-              <span class="pill">${examSettings.durationMinutes}-Minute Exam Timer</span>
-              <span class="pill">Single & Multiple Response</span>
-              <span class="pill">Full Per-Option Explanations</span>
-              <span class="pill">100% Offline Local Storage</span>
-            </div>
+            <h1>Certification Exam Simulator</h1>
+            <p>Choose a technology to explore its certification practice exams.</p>
           </div>
         </section>
+        ${this.renderActiveSessionBanner()}
+        <section class="navigation-grid">${technologies}</section>
+      `;
+    },
 
-        ${activeHtml}
-
-        <section class="kpi-grid">
-          <div class="kpi-card">
-            <div class="kpi-label">Full Exam Questions Available</div>
-            <div class="kpi-value">${totalLoadedQuestions} <span style="font-size:15px;font-weight:600;color:var(--text-muted)">/ ${totalExpectedQuestions}</span></div>
-            <div class="kpi-sub">${completeExamCount} of ${examSettings.simulationCount} practice exams complete</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Completed Attempts</div>
-            <div class="kpi-value">${history.length}</div>
-            <div class="kpi-sub">Across Study & Simulation modes</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Average Scored Accuracy</div>
-            <div class="kpi-value">${avgScored !== null ? avgScored + "%" : "—"}</div>
-            <div class="kpi-sub">Based on scored questions from completed attempts</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Best Scored Accuracy</div>
-            <div class="kpi-value">${bestOverall !== null ? bestOverall + "%" : "—"}</div>
-            <div class="kpi-sub">${examSettings.passing ? `Configured benchmark: ${examSettings.passing.comparison === "greater-than" ? ">" : "≥"} ${examSettings.passing.thresholdPercent}%` : "Informational result"}</div>
+    renderTechnologyView() {
+      const technology = this.appConfig.technologies.find(item =>
+        item.id === this.state.navigation.technologyId
+      );
+      if (!technology) return this.renderHomeView();
+      const certifications = technology.certificationIds
+        .map(id => window.CERTIFICATION_CONFIGS[id])
+        .filter(Boolean);
+      return `
+        ${this.renderBreadcrumb()}
+        <section class="hero-banner">
+          <div class="hero-text">
+            <h1>${escapeHtml(technology.name)} Certifications</h1>
+            <p>Select a certification to choose a practice mode.</p>
           </div>
         </section>
+        <section class="navigation-grid">
+          ${certifications.map(certification => `
+            <button class="navigation-card" onclick="App.openCertification('${certification.id}')">
+              <span class="navigation-card-eyebrow">${escapeHtml(certification.code)}</span>
+              <strong>${escapeHtml(certification.name)}</strong>
+              <span>${escapeHtml(certification.provider)}</span>
+            </button>
+          `).join("")}
+        </section>
+      `;
+    },
 
-        <section class="blueprint-bar">
-          <div class="blueprint-header">
-            <h2>Content Domain Weighting</h2>
-            <span style="font-size:12.5px;color:var(--text-muted);">${examSettings.scoring.scoredQuestionCount} scored questions; ${examSettings.scoring.unscoredQuestionCount} unscored questions</span>
+    renderCertificationView() {
+      return `
+        ${this.renderBreadcrumb()}
+        <section class="hero-banner">
+          <div class="hero-text">
+            <h1>${escapeHtml(this.certification.name)} (${escapeHtml(this.certification.code)})</h1>
+            <p>Choose a practice mode. Each mode has independent question, timing, and scoring requirements.</p>
           </div>
-          <div class="domain-chips">
-            ${this.certification.domains.map(d => `
-              <div class="domain-chip">
-                <div class="domain-chip-top">
-                  <span>${escapeHtml(d.name)}</span>
-                  <span style="color:var(--aws-orange)">${d.weightPercent}%</span>
-                </div>
-                <div class="domain-chip-sub">${d.scoredQuestionCount} scored questions per exam</div>
+        </section>
+        ${this.renderActiveSessionBanner()}
+        <section class="navigation-grid">
+          ${Object.entries(this.modes).map(([id, settings]) => {
+            const examCount = settings.domains
+              ? settings.domains.reduce((count, domain) => count + domain.exams.length, 0)
+              : settings.exams.length;
+            return `
+              <button class="navigation-card" onclick="App.openMode('${id}')">
+                <span class="navigation-card-eyebrow">${examCount} planned practice exams</span>
+                <strong>${escapeHtml(settings.label)}</strong>
+                <span>${escapeHtml(settings.description)}</span>
+                <span>${settings.questionCount} questions · ${settings.durationMinutes} minutes${settings.passing ? ` · Pass ${settings.passing.comparison === "greater-than" ? ">" : "≥"} ${settings.passing.thresholdPercent}%` : " · Informational result"}</span>
+              </button>
+            `;
+          }).join("")}
+        </section>
+      `;
+    },
+
+    renderDomainListView() {
+      const settings = this.modes.domainPractice;
+      const cards = settings.domains.map(domainSettings => {
+        const domain = this.certification.domains.find(item => item.id === domainSettings.id);
+        const availability = domainSettings.exams.map(exam =>
+          this.getExamAvailability(exam, "domainPractice", domainSettings.id)
+        );
+        const complete = availability.filter(item => item.status === "complete").length;
+        const available = availability.filter(item => item.questionCount > 0).length;
+        return `
+          <button class="navigation-card" onclick="App.openDomain('${domainSettings.id}')">
+            <span class="navigation-card-eyebrow">${complete} complete · ${available} with questions</span>
+            <strong>${escapeHtml(domain.shortName)}</strong>
+            <span>${escapeHtml(domain.name)}</span>
+            <span>${domainSettings.exams.length} exams · ${settings.questionCount} questions · ${settings.durationMinutes} minutes</span>
+          </button>
+        `;
+      }).join("");
+      return `
+        ${this.renderBreadcrumb()}
+        <section class="section-title"><span>Choose a Domain</span></section>
+        ${this.renderActiveSessionBanner()}
+        <section class="navigation-grid">${cards}</section>
+      `;
+    },
+
+    renderExamCatalogView() {
+      const nav = this.state.navigation;
+      const modality = nav.modality || "fullExam";
+      const settings = this.modes[modality];
+      const exams = this.getModeExams(modality, nav.domainId);
+      const domain = nav.domainId
+        ? this.certification.domains.find(item => item.id === nav.domainId)
+        : null;
+      const attempts = this.getHistory().filter(item =>
+        (item.modality || "fullExam") === modality &&
+        (!domain || item.domainId === domain.id)
+      );
+      const recentAttempts = attempts.slice(0, 5);
+      const historyHtml = recentAttempts.length ? `
+        <section class="history-panel">
+          <h2>Recent ${escapeHtml(settings.label)} Results</h2>
+          <div class="history-list">
+            ${recentAttempts.map(attempt => `
+              <div class="history-row">
+                <span>${new Date(attempt.completedAt).toLocaleDateString(this.appConfig.language)}</span>
+                <span>${escapeHtml(attempt.examId)} · ${attempt.mode === "simulation" ? "Timed" : "Study"}</span>
+                <strong>${modality === "fullExam" ? attempt.scoredPct : attempt.overallPct}%${modality === "warmup" ? " informational" : ""}</strong>
+                <span>${attempt.passStatus === null || attempt.passStatus === undefined
+                  ? "Informational"
+                  : attempt.passStatus ? "Pass" : "Below threshold"}</span>
               </div>
             `).join("")}
           </div>
         </section>
-
-        <div class="section-title">
-          <span>Full Exam Practice (${examSettings.exams.length} configured)</span>
-          <span style="font-size:13px;font-weight:500;color:var(--text-muted);">Questions & answer options are randomized on every new attempt</span>
-        </div>
-
-        <section class="exam-grid">
-          ${cardsHtml}
+      ` : "";
+      const cards = exams.map(examMeta => {
+        const availability = this.getExamAvailability(examMeta, modality, nav.domainId);
+        const exam = availability.exam;
+        const attemptsForExam = attempts.filter(item => item.examId === examMeta.id);
+        const label = availability.status === "complete"
+          ? `Complete · ${availability.questionCount}/${settings.questionCount} questions`
+          : availability.status === "incomplete"
+            ? `Incomplete · ${availability.questionCount}/${settings.questionCount} questions`
+            : `Missing · 0/${settings.questionCount} questions`;
+        const statusClass = availability.status === "complete"
+          ? "badge-ready"
+          : availability.status === "incomplete" ? "badge-incomplete" : "badge-pending";
+        const title = examMeta.title || `Exam ${String(examMeta.number).padStart(2, "0")}`;
+        const canStudy = availability.questionCount > 0 && availability.validationErrors.length === 0;
+        return `
+          <article class="exam-card ${availability.status === "complete" ? "" : "unavailable"}">
+            <div>
+              <div class="exam-card-head">
+                <div>
+                  <div class="exam-num">${escapeHtml(modality === "domainPractice" ? domain.shortName : settings.label)} · Exam ${String(examMeta.number).padStart(2, "0")}</div>
+                  <div class="exam-title">${escapeHtml(title)}</div>
+                </div>
+                <span class="badge ${statusClass}">${label}</span>
+              </div>
+              ${examMeta.description ? `<p class="exam-meta">${escapeHtml(examMeta.description)}</p>` : ""}
+              <p class="exam-meta">${availability.questionCount
+                ? `${availability.scoredCount} scored · ${availability.unscoredCount} unscored`
+                : "Questions for this practice exam are not available yet."}</p>
+              <p class="exam-meta">${attemptsForExam.length} completed attempts</p>
+            </div>
+            <div class="exam-actions">
+              <button class="btn btn-teal" ${canStudy ? "" : "disabled"}
+                onclick="App.startExam('${examMeta.id}', 'study', '${modality}', '${nav.domainId || ""}')">
+                ${availability.status === "complete" ? "Study Mode" : "Study Available Questions"}
+              </button>
+              <button class="btn btn-primary" ${availability.status === "complete" ? "" : "disabled"}
+                onclick="App.startExam('${examMeta.id}', 'simulation', '${modality}', '${nav.domainId || ""}')">
+                ${modality === "warmup" ? "Start Warmup" : "Start Exam"}
+              </button>
+            </div>
+          </article>
+        `;
+      }).join("");
+      const title = domain ? `${domain.shortName} Practice` : `${settings.label} Practice`;
+      return `
+        ${this.renderBreadcrumb()}
+        <section class="section-title">
+          <span>${escapeHtml(title)}</span>
+          <span class="mode-summary">${settings.questionCount} questions · ${settings.durationMinutes} minutes per exam</span>
         </section>
+        ${this.renderActiveSessionBanner()}
+        <section class="exam-grid">${cards}</section>
+        ${historyHtml}
       `;
     },
 
@@ -1020,6 +1303,7 @@
         : `<span class="badge badge-domain">Study Mode • Untimed Immediate Feedback</span>`;
 
       return `
+        ${this.renderBreadcrumb()}
         <div class="exam-header-bar">
           <div>
             <strong style="font-size:15px;">${escapeHtml(this.certification.code)} • ${escapeHtml(s.examId.toUpperCase())}</strong>
@@ -1114,6 +1398,10 @@
 
     renderResultsView() {
       const r = this.state.lastResult;
+      const modalitySettings = this.modes[r.modality || "fullExam"];
+      const domain = r.domainId
+        ? this.certification.domains.find(item => item.id === r.domainId)
+        : null;
       const passingSymbol = r.passingComparison === "greater-than" ? ">" : "≥";
       const passBadge = r.passStatus === null
         ? r.isComplete ? "INFORMATIONAL RESULT" : `INCOMPLETE (${r.totalQuestions} / ${r.expectedQuestionCount} QUESTIONS)`
@@ -1121,17 +1409,19 @@
           ? `PASSING THRESHOLD MET (${passingSymbol} ${r.passingThresholdPercent}%)`
           : `BELOW PASSING THRESHOLD (${passingSymbol} ${r.passingThresholdPercent}%)`;
 
-      const domainBarsHtml = r.domainStats.map(d => {
+      const domainBarsHtml = r.domainStats.filter(d => d.totalAll > 0).map(d => {
         const scoredRate = d.totalScored > 0 ? Math.round((d.correctScored / d.totalScored) * 100) : 0;
         const allRate = d.totalAll > 0 ? Math.round((d.correctAll / d.totalAll) * 100) : 0;
         return `
           <div class="domain-bar-row">
             <div class="domain-bar-top">
-              <span>${escapeHtml(d.name)} ${d.weight ? "(" + d.weight + ")" : ""}</span>
-              <span>Scored: ${d.correctScored}/${d.totalScored} (${scoredRate}%) • All: ${d.correctAll}/${d.totalAll} (${allRate}%)</span>
+              <span>${escapeHtml(d.name)} ${d.weight && r.modality === "fullExam" ? "(" + d.weight + ")" : ""}</span>
+              <span>${r.modality === "fullExam"
+                ? `Scored: ${d.correctScored}/${d.totalScored} (${scoredRate}%)`
+                : `${d.correctAll}/${d.totalAll} correct (${allRate}%)`}</span>
             </div>
             <div class="domain-bar-track">
-              <div class="domain-bar-fill" style="width:${scoredRate}%"></div>
+              <div class="domain-bar-fill" style="width:${r.modality === "fullExam" ? scoredRate : allRate}%"></div>
             </div>
           </div>
         `;
@@ -1211,6 +1501,7 @@
       }).join("");
 
       return `
+        ${this.renderBreadcrumb()}
         <section class="results-hero">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:14px;">
             <div>
@@ -1219,24 +1510,27 @@
               </span>
               <h1 style="font-size:22px;margin-top:8px;">${escapeHtml(r.examTitle)}</h1>
               <p style="font-size:13.5px;color:var(--text-secondary);">
-                Mode: ${r.mode === "simulation" ? "Exam Simulation Mode" : "Study Mode"} • Time Spent: ${formatDuration(r.timeSpentSec)}
+                ${escapeHtml(modalitySettings.label)}${domain ? ` · ${escapeHtml(domain.shortName)}` : ""}
+                · ${r.mode === "simulation" ? "Timed Simulation" : "Study Mode"} · Time Spent: ${formatDuration(r.timeSpentSec)}
                 ${r.autoExpired ? " (Auto-submitted at time limit)" : ""}
               </p>
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <button class="btn btn-secondary" onclick="App.goHome()">← Back to Dashboard</button>
-              <button class="btn btn-primary" onclick="App.startExam('${escapeHtml(r.examId)}', '${escapeHtml(r.mode)}')">Retake Exam</button>
+              <button class="btn btn-secondary" onclick="App.backToCatalog()">← Back to Practice List</button>
+              <button class="btn btn-primary" onclick="App.startExam('${escapeHtml(r.examId)}', '${escapeHtml(r.mode)}', '${escapeHtml(r.modality || "fullExam")}', '${escapeHtml(r.domainId || "")}')">Retake Exam</button>
             </div>
           </div>
 
           <div class="score-cards-row">
             <div class="score-box ${r.passStatus === null ? "" : r.passStatus ? "primary-pass" : "primary-fail"}">
-              <div class="kpi-label">Scored Accuracy (${r.scoredTotal} Items)</div>
-              <div class="kpi-value">${r.scoredPct}%</div>
-              <div class="kpi-sub">${r.scoredCorrect} / ${r.scoredTotal} scored questions correct</div>
+              <div class="kpi-label">${r.modality === "fullExam" ? `Scored Accuracy (${r.scoredTotal} Items)` : "Questions Answered"}</div>
+              <div class="kpi-value">${r.modality === "fullExam" ? `${r.scoredPct}%` : `${r.answeredCount} / ${r.totalQuestions}`}</div>
+              <div class="kpi-sub">${r.modality === "fullExam"
+                ? `${r.scoredCorrect} / ${r.scoredTotal} scored questions correct`
+                : `${r.totalCorrect} correct · ${r.totalUnanswered} unanswered`}</div>
             </div>
             <div class="score-box">
-              <div class="kpi-label">Overall Accuracy (${r.totalQuestions} Items)</div>
+              <div class="kpi-label">${r.modality === "warmup" ? "Informational Accuracy" : `Overall Accuracy (${r.totalQuestions} Items)`}</div>
               <div class="kpi-value">${r.overallPct}%</div>
               <div class="kpi-sub">${r.totalCorrect} / ${r.totalQuestions} total questions correct</div>
             </div>
@@ -1258,7 +1552,10 @@
 
           ${r.isComplete ? `
             <div class="disclaimer-note">
-              <strong>Scoring Notice:</strong> Practice percentages are diagnostic and do not represent an official certification score.
+              <strong>${r.modality === "warmup" ? "Informational Result:" : "Scoring Notice:"}</strong>
+              ${r.modality === "warmup"
+                ? "Warmup results are informational only; there is no required passing score."
+                : "Practice percentages are diagnostic and do not represent an official certification score."}
               ${r.passStatus === null ? "This modality has no mandatory passing threshold." : `The configured passing rule is ${r.passingComparison === "greater-than" ? "greater than" : "at least"} ${r.passingThresholdPercent}% on ${r.passingAppliesTo === "scored-questions" ? "scored questions" : "all questions"}.`}
             </div>
           ` : `
@@ -1270,9 +1567,9 @@
 
         <section class="blueprint-bar">
           <div class="blueprint-header">
-            <h2>Performance by Content Domain</h2>
+            <h2>${r.modality === "domainPractice" ? "Performance in Selected Domain" : "Performance by Content Domain"}</h2>
           </div>
-          ${domainBarsHtml}
+          ${domainBarsHtml || `<p>No domain performance data is available for this attempt.</p>`}
         </section>
 
         <div class="section-title">

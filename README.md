@@ -21,6 +21,8 @@ A browser-based practice simulator for the **AWS Certified Developer – Associa
 
 Certification settings provide exam counts, duration, domain weights, scoring rules, passing thresholds, and storage prefixes. The simulator checks each question bank against those requirements; incomplete banks are identified rather than filled with generated questions. The Warmup modality is configured as informational and has no mandatory passing threshold.
 
+The application navigation is Home → technology → certification → practice mode → domain (for Domain Practice) → exam. Each mode and domain reads its own exam catalog and only loads banks declared for that certification. Full Exam history, Domain Practice history, and Warmup history are kept distinguishable.
+
 To rebuild the standalone HTML after changing source files:
 
 ```bash
