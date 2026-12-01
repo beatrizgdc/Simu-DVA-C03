@@ -3,17 +3,17 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AWS Certified Developer – Associate (DVA-C03) | Certification Exam Simulator</title>
+<title>Certification Exam Simulator</title>
 <link rel="stylesheet" href="assets/css/styles.css" />
 </head>
 <body>
 
 <header class="topbar">
   <div class="brand" onclick="App.goHome()">
-    <span class="brand-badge">AWS DVA-C03</span>
+    <span class="brand-badge">Certification</span>
     <div>
-      <span class="brand-title">Certified Developer – Associate Simulator</span>
-      <span class="brand-sub">Official 2026 Exam Guide Blueprint • 65 Questions / 160 Minutes</span>
+      <span class="brand-title">Certification Exam Simulator</span>
+      <span class="brand-sub">Practice and prepare for your certification</span>
     </div>
   </div>
   <div class="topbar-actions">
@@ -21,7 +21,7 @@
       + Import Exam Pack
       <input type="file" id="packFileInput" accept=".js,.json" multiple style="display:none" onchange="App.handleFileImport(event)" />
     </label>
-    <button class="btn btn-ghost btn-sm" onclick="App.goHome()">Dashboard</button>
+    <button class="btn btn-ghost btn-sm" onclick="App.goHome()">Home</button>
   </div>
 </header>
 
@@ -40,20 +40,13 @@
   </div>
 </div>
 
+<script src="config/app.config.js"></script>
+<script src="config/certifications/aws-dva-c03.config.js"></script>
+
 <!-- Global Question Bank Registry -->
 <script src="assets/js/exam-registry.js"></script>
 
-<!-- Modular Exam Bank Scripts -->
-<script src="data/exams/exam_01.js"></script>
-<script src="data/exams/exam_02.js"></script>
-<script src="data/exams/exam_03.js"></script>
-<script src="data/exams/exam_04.js"></script>
-<script src="data/exams/exam_05.js"></script>
-<script src="data/exams/exam_06.js"></script>
-<script src="data/exams/exam_07.js"></script>
-<script src="data/exams/exam_08.js"></script>
-<script src="data/exams/exam_09.js"></script>
-<script src="data/exams/exam_10.js"></script>
+<!-- Certification Question Bank Scripts -->
 
 <script src="assets/js/app.js"></script>
 </body>

@@ -28,20 +28,31 @@ html = html.replace(
     f"<script>\n{registry}\n</script>",
 )
 
+for config_path in (
+    "config/app.config.js",
+    "config/certifications/aws-dva-c03.config.js",
+):
+    config_script = read_text(config_path).strip()
+    html = html.replace(
+        f'<script src="{config_path}"></script>',
+        f"<script>\n{config_script}\n</script>",
+    )
+
 exam_scripts = []
-for exam_path in sorted((ROOT / "data/exams").glob("exam_*.js")):
+for exam_path in sorted((ROOT / "data/certifications").rglob("*.js")):
+    relative_path = exam_path.relative_to(ROOT).as_posix()
     exam_scripts.append(
-        f'<!-- Embedded {exam_path.name} -->\n<script>\n'
+        f'<!-- Embedded {relative_path} -->\n<script>\n'
         f"{exam_path.read_text(encoding='utf-8').strip()}\n</script>"
     )
 
 html = re.sub(
-    r'<script src="data/exams/exam_\d+\.js"></script>\s*',
+    r'<script src="data/certifications/[^"]+\.js"></script>\s*',
     "",
     html,
 )
 html = html.replace(
-    "<!-- Modular Exam Bank Scripts -->",
+    "<!-- Certification Question Bank Scripts -->",
     "\n".join(exam_scripts),
 )
 
