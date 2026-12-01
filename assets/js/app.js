@@ -70,10 +70,20 @@
       this.certification = certification;
       document.documentElement.lang = appConfig.language;
       this.updateShell();
+      return window.loadCertificationQuestionBanks(certification.id, certification.questionBanks)
+        .then(() => this.initializeFromStorage())
+        .catch(error => {
+          console.error("Question bank loading failed:", error);
+          document.getElementById("appRoot").textContent =
+            `Question banks could not be loaded: ${error.message}`;
+        });
+    },
+
+    initializeFromStorage() {
       this.restoreCustomPacks();
       const savedSession = this.loadJSON(this.storageKey("activeSession"), null);
       if (savedSession && this.getExamBank()[savedSession.examId]) {
-        savedSession.certificationId = savedSession.certificationId || certification.id;
+        savedSession.certificationId = savedSession.certificationId || this.certification.id;
         savedSession.modality = savedSession.modality || "fullExam";
         this.state.session = savedSession;
         if (savedSession.mode === "simulation") {
@@ -98,7 +108,7 @@
       if (!certification || !certification.id || !certification.code ||
           !certification.name || !certification.storagePrefix ||
           !certification.storageKeys || !Array.isArray(certification.domains) ||
-          !certification.modes) {
+          !certification.modes || !Array.isArray(certification.questionBanks)) {
         return "The default certification settings are incomplete.";
       }
       if (!["activeSession", "history", "customPacks"].every(key => certification.storageKeys[key])) {
@@ -125,6 +135,15 @@
       const fullExam = certification.modes.fullExam;
       if (!Array.isArray(fullExam.exams) || fullExam.exams.length !== fullExam.simulationCount) {
         return "The full exam catalog does not match its configured simulation count.";
+      }
+      if (certification.questionBanks.some(bank =>
+        !bank || !certification.modes[bank.modality] || !bank.examId || !bank.src
+      )) {
+        return "The certification question bank manifest is invalid.";
+      }
+      const bankIds = certification.questionBanks.map(bank => bank.examId);
+      if (new Set(bankIds).size !== bankIds.length) {
+        return "The certification question bank manifest is invalid.";
       }
       if (certification.domains.reduce((sum, domain) => sum + domain.weightPercent, 0) !== 100) {
         return "Certification domain weights must total 100 percent.";
@@ -268,24 +287,65 @@
       );
     },
 
-    getExamAvailability(examMeta) {
+    getExamAvailability(examMeta, modality = "fullExam") {
       const exam = this.getExamBank()[examMeta.id];
       const questions = exam && Array.isArray(exam.questions) ? exam.questions : [];
-      const settings = this.modes.fullExam;
+      const settings = this.modes[modality];
       const scoredCount = questions.filter(question => question.scored === true).length;
       const unscoredCount = questions.filter(question => question.scored === false).length;
-      const complete =
+      const validationErrors = this.validateQuestionBank(examMeta.id, questions);
+      const complete = questions.length > 0 &&
         questions.length === settings.questionCount &&
         scoredCount === settings.scoring.scoredQuestionCount &&
-        unscoredCount === settings.scoring.unscoredQuestionCount;
+        unscoredCount === settings.scoring.unscoredQuestionCount &&
+        validationErrors.length === 0;
       return {
         exam,
         questions,
         questionCount: questions.length,
         scoredCount,
         unscoredCount,
-        complete
+        complete,
+        status: questions.length === 0 ? "missing" : complete ? "complete" : "incomplete",
+        validationErrors
       };
+    },
+
+    validateQuestionBank(examId, questions) {
+      const questionIds = new Set();
+      const domainNames = new Set(this.certification.domains.map(domain => domain.name));
+      const errors = [];
+      questions.forEach((question, index) => {
+        const label = question && question.id ? question.id : `question at index ${index}`;
+        if (!question || typeof question !== "object") {
+          errors.push(`${label}: question must be an object.`);
+          return;
+        }
+        const optionKeys = question.options && typeof question.options === "object"
+          ? Object.keys(question.options)
+          : [];
+        const fieldsValid =
+          typeof question.id === "string" &&
+          question.examId === examId &&
+          typeof question.domain === "string" &&
+          domainNames.has(question.domain) &&
+          typeof question.skill === "string" &&
+          typeof question.difficulty === "string" &&
+          ["single", "multi", "multiple"].includes(question.type) &&
+          typeof question.scored === "boolean" &&
+          typeof question.question === "string" &&
+          optionKeys.length > 0 &&
+          Array.isArray(question.correctAnswers) &&
+          question.correctAnswers.length > 0 &&
+          question.correctAnswers.every(answer => optionKeys.includes(answer)) &&
+          typeof question.generalExplanation === "string" &&
+          question.explanations &&
+          optionKeys.every(key => typeof question.explanations[key] === "string");
+        if (!fieldsValid) errors.push(`${label}: one or more required fields are invalid.`);
+        if (questionIds.has(question.id)) errors.push(`${label}: duplicate question ID.`);
+        questionIds.add(question.id);
+      });
+      return errors;
     },
 
     startExam(examId, mode) {
@@ -295,6 +355,10 @@
         return;
       }
       const availability = this.getExamAvailability({ id: examId });
+      if (availability.validationErrors.length > 0) {
+        this.showToast("This exam pack contains invalid question data and cannot be started.", true);
+        return;
+      }
       if (mode === "simulation" && !availability.complete) {
         this.showToast(
           `This exam pack is incomplete: ${availability.questionCount} of ${this.modes.fullExam.questionCount} questions available.`,

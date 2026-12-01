@@ -16,7 +16,7 @@ A browser-based practice simulator for the **AWS Certified Developer – Associa
 - `assets/css/` contains the application stylesheet.
 - `assets/js/exam-registry.js` contains the exam registry.
 - `assets/js/app.js` contains the simulator application logic.
-- `data/exams/` contains the modular question-bank scripts.
+- `data/certifications/` stores question banks by provider, certification, and modality.
 - `build_standalone.py` generates the standalone HTML file.
 
 Certification settings provide exam counts, duration, domain weights, scoring rules, passing thresholds, and storage prefixes. The simulator checks each question bank against those requirements; incomplete banks are identified rather than filled with generated questions. The Warmup modality is configured as informational and has no mandatory passing threshold.

@@ -39,19 +39,20 @@ for config_path in (
     )
 
 exam_scripts = []
-for exam_path in sorted((ROOT / "data/exams").glob("exam_*.js")):
+for exam_path in sorted((ROOT / "data/certifications").rglob("*.js")):
+    relative_path = exam_path.relative_to(ROOT).as_posix()
     exam_scripts.append(
-        f'<!-- Embedded {exam_path.name} -->\n<script>\n'
+        f'<!-- Embedded {relative_path} -->\n<script>\n'
         f"{exam_path.read_text(encoding='utf-8').strip()}\n</script>"
     )
 
 html = re.sub(
-    r'<script src="data/exams/exam_\d+\.js"></script>\s*',
+    r'<script src="data/certifications/[^"]+\.js"></script>\s*',
     "",
     html,
 )
 html = html.replace(
-    "<!-- Modular Exam Bank Scripts -->",
+    "<!-- Certification Question Bank Scripts -->",
     "\n".join(exam_scripts),
 )
 

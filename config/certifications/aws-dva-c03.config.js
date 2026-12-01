@@ -11,6 +11,18 @@ window.CERTIFICATION_CONFIGS["aws-dva-c03"] = {
     history: "exam_history_v1",
     customPacks: "custom_packs_v1"
   },
+  questionBanks: [
+    {
+      modality: "fullExam",
+      examId: "exam-01",
+      src: "data/certifications/aws/dva-c03/full-exams/exam-01.js"
+    },
+    {
+      modality: "fullExam",
+      examId: "exam-02",
+      src: "data/certifications/aws/dva-c03/full-exams/exam-02.js"
+    }
+  ],
   domains: [
     {
       id: "development",
